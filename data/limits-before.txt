@@ -1,0 +1,4 @@
+2026-12-22T03:29:34+05:00
+Limits: claude 5h=35% wk=25% | codex 5h=17% wk=40% | antigravity 5h=85% wk=69%
+Pick (heavy): --agent codex --model gpt-6.2-sol --effort high
+Backup (heavy): --agent claude --model claude-opus-5-6 --effort medium

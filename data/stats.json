@@ -1,0 +1,30 @@
+{
+  "gpt-6-3-astra": {
+    "quota_5h_pp": null,
+    "quota_wk_pp": null,
+    "quota_note": "",
+    "scores": {},
+    "comment": ""
+  },
+  "opus-5-6": {
+    "quota_5h_pp": null,
+    "quota_wk_pp": null,
+    "quota_note": "",
+    "scores": {},
+    "comment": ""
+  },
+  "sonnet-5-6": {
+    "quota_5h_pp": null,
+    "quota_wk_pp": null,
+    "quota_note": "",
+    "scores": {},
+    "comment": ""
+  },
+  "gemini-4-neon": {
+    "quota_5h_pp": null,
+    "quota_wk_pp": null,
+    "quota_note": "",
+    "scores": {},
+    "comment": ""
+  }
+}

@@ -214,7 +214,7 @@ a{{color:inherit}} .note{{text-align:left;white-space:normal;opacity:.7}} figcap
 <section class="charts">{bars("Цена по API", costs, "${:.2f}")}{bars("Средняя оценка из 10", scores, "{}")}{bars("Расход лимита 5ч, п.п.", quotas, "{}")}</section>
 <div class="wide"><table><tr>{''.join(f'<th>{h}</th>' for h in heads)}</tr>{table}</table></div>
 <p>Токены взяты из локальных логов агентов. Цена — пересчёт по API, а не списание с подписки. Проценты лимитов — оценка:
-у Opus и Sonnet общая квота, параллельно работали и другие задачи. Оценки за качество — субъективные.</p>
+у Opus и Sonnet общая квота, параллельно работали и другие задачи. Оценки за качество — субъективные, по кадрам; ставил Claude Sonnet 5.6 (сам из участвующих моделей). Плавность не оценивалась: смотрите сами.</p>
 <script>
 const frames = () => document.querySelectorAll('iframe');
 document.getElementById('restart').onclick = () => frames().forEach(f => f.src = f.src);

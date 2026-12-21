@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Сорока и одна нитка</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1c1230}
+body{display:flex;align-items:center;justify-content:center}
+canvas{display:block}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Сорока тянет за нитку, весь вязаный пейзаж распускается в клубок, и ей приходится связать мир обратно"></canvas>
+<script>
+"use strict";
+const W = 1280, H = 720, T = 13;
+const CW = 16, CH = 12, COLS = W / CW, ROWS = H / CH, N = COLS * ROWS;
+const RMAX = 150, PERCH = {x: 640, y: 516}, HANG = {x: 1184, y: 168};
+const cv = document.getElementById('c');
+let ctx = cv.getContext('2d');
+
+/* ---------- math ---------- */
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const smooth = u => u * u * (3 - 2 * u);
+const sine = u => .5 - .5 * Math.cos(Math.PI * u);
+const out = u => 1 - (1 - u) ** 3;
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const bez = (a, b, c, u) => ({x: lerp(lerp(a.x, b.x, u), lerp(b.x, c.x, u), u), y: lerp(lerp(a.y, b.y, u), lerp(b.y, c.y, u), u)});
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16), to = f > 0 ? 255 : 0, k = Math.abs(f);
+  const ch = s => Math.round(lerp((n >> s) & 255, to, k));
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+
+/* ---------- the picture, one colour per stitch ---------- */
+const CREAM = '#f1e6d2', RED = '#bf3d3f', MUSTARD = '#eeae2c';
+function colorAt(i, j) {
+  const x = i * CW + CW / 2, y = j * CH + CH / 2;
+  // ornamental borders
+  if (j < 5) {
+    if (j === 4) return MUSTARD;
+    if (j === 0) return RED;
+    return ((i + j) % 4 === 0 || (i - j + 400) % 4 === 0) ? CREAM : RED;
+  }
+  if (j >= 54) {
+    if (j === 54) return CREAM;
+    const z = Math.abs((i % 8) - 4);
+    return j - 55 === z || j - 55 === z + 1 ? CREAM : j === 59 ? '#8e2a38' : RED;
+  }
+  // fence
+  if (y > 516 && y < 600 && [528, 640, 752, 864].some(px => Math.abs(x - px) < 16)) return (i % 2) ? '#8a5638' : '#73442e';
+  if ((j === 45 || j === 47) && x > 512 && x < 880) return '#9a6440';
+  // house
+  if (x > 176 && x < 416 && y > 396 && y < 564) {
+    if (x > 200 && x < 264 && y > 432 && y < 492) return (i === 14 || j === 38) ? CREAM : '#ffd25a';
+    if (x > 336 && x < 384 && y > 468) return (i === 23 && j === 43) ? MUSTARD : '#2b8884';
+    return j % 4 === 0 ? '#a93540' : '#c84a42';
+  }
+  if (y > 288 && y <= 396 && Math.abs(x - 296) < (y - 282) * 1.3) return j % 2 ? '#4a2a4c' : '#5d3459';
+  if (x > 352 && x < 384 && y > 300 && y < 384) return j === 25 ? CREAM : '#8e3442';
+  // pines
+  for (const [cx, base, k] of [[1040, 540, 1], [80, 516, .62], [1200, 552, .5]]) {
+    const u = (x - cx) / k, v = (y - base) / k;
+    if (Math.abs(u) < 17 && v > -22 && v < 22) return '#73442e';
+    for (const [top, bot, half] of [[-290, -180, 74], [-224, -100, 100], [-150, -20, 128]])
+      if (v > top && v < bot && Math.abs(u) < half * (v - top) / (bot - top) + 6)
+        return (i + j * 3) % 9 === 0 ? '#6fb084' : v > bot - 16 ? '#174638' : '#1f5d49';
+  }
+  // ground
+  if (y > 552 + 14 * Math.sin(x / 210)) {
+    if (hash(i * 71 + j * 13) > .955) return hash(i + j) > .5 ? CREAM : '#c84a42';
+    return (j + Math.round(i / 6)) % 3 === 0 ? '#ab7a2c' : '#c99a38';
+  }
+  if (y > 472 + 34 * Math.sin(x / 140 + 2.2)) return (i + j) % 7 === 0 && j % 2 ? '#4a8e62' : '#2f7052';
+  if (y > 424 + 30 * Math.sin(x / 190 - .4)) return (i * 2 + j) % 11 === 0 ? '#8cbc72' : '#579560';
+  // mountains
+  for (const [px, py, half] of [[870, 196, 290], [560, 250, 250], [1190, 290, 230]]) {
+    const hw = half * (y - py) / 250;
+    if (y > py && Math.abs(x - px) < hw) {
+      if (y < py + 58 + (i % 3) * 12) return x > px + 6 ? '#cfc6dc' : '#f4efe6';
+      return x > px + hw * .12 ? '#50397a' : '#6d5396';
+    }
+  }
+  // sun
+  const sd = Math.hypot(x - 264, y - 170);
+  if (sd < 62) return sd < 30 ? '#ffd154' : MUSTARD;
+  if (sd > 76 && sd < 94 && Math.floor((Math.atan2(y - 170, x - 264) + Math.PI) * 16 / (2 * Math.PI)) % 2) return '#ffd978';
+  // clouds
+  for (const [cx, cy] of [[690, 126], [1070, 232], [96, 268]]) {
+    const e = (a, b, r) => ((x - cx - a) / (r * 1.7)) ** 2 + ((y - cy - b) / r) ** 2 < 1;
+    if (e(0, 0, 30) || e(-40, 14, 22) || e(46, 14, 24)) return y > cy + 16 ? '#cbd9e6' : CREAM;
+  }
+  // sky bands with knitted "lice" transitions
+  const bands = ['#3d5a98', '#5279ae', '#7ea6c6', '#e9bfa9', '#f3a984'], edges = [15, 22, 28, 33];
+  let b = 0;
+  while (b < 4 && j >= edges[b]) b++;
+  if (b < 4 && j === edges[b] - 1 && i % 2 === 0) b++;
+  else if (b < 4 && j === edges[b] - 3 && i % 4 === 1) b++;
+  if (j < 14 && j % 5 === 2 && (i + (j % 10 === 2 ? 0 : 5)) % 10 === 3) return '#c4d6ee';
+  return bands[b];
+}
+const GRID = Array.from({length: ROWS}, (_, j) => Array.from({length: COLS}, (_, i) => colorAt(i, j)));
+
+/* ---------- knitting ---------- */
+let S = 0;                        // device pixels per logical pixel, 0 = not built yet
+const fabric = document.createElement('canvas'), vignette = document.createElement('canvas');
+function makeStitch(color) {
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(20 * S); c.height = Math.ceil(20 * S);
+  const g = c.getContext('2d');
+  g.scale(S, S); g.translate(2, 4);
+  for (const side of [-1, 1]) {
+    g.save();
+    g.translate(8 + side * 3.9, 6); g.rotate(side * .52);
+    g.fillStyle = color; g.strokeStyle = shade(color, -.34); g.lineWidth = 1;
+    g.beginPath(); g.ellipse(0, 0, 3.9, 8.4, 0, 0, 7); g.fill(); g.stroke();
+    g.strokeStyle = shade(color, .3); g.lineWidth = 1.1; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(-1.6, -4.5); g.quadraticCurveTo(-.2, -1, -1.2, 3); g.stroke();
+    g.strokeStyle = shade(color, -.18); g.lineWidth = .8;
+    g.beginPath(); g.moveTo(1.8, -3); g.quadraticCurveTo(.6, 1, 1.4, 5); g.stroke();
+    g.restore();
+  }
+  return c;
+}
+function build() {
+  fabric.width = W * S; fabric.height = H * S;
+  const g = fabric.getContext('2d'), cache = {};
+  g.scale(S, S);
+  GRID.forEach((row, j) => row.forEach((c, i) => { g.fillStyle = shade(c, -.28); g.fillRect(i * CW, j * CH, CW + .5, CH + .5); }));
+  GRID.forEach((row, j) => row.forEach((c, i) => g.drawImage(cache[c] ||= makeStitch(c), i * CW - 2, j * CH - 4, 20, 20)));
+  for (let k = 0; k < 4200; k++) {                      // wool fuzz
+    const x = hash(k) * W, y = hash(k + .3) * H, a = hash(k + .6) * 7;
+    g.strokeStyle = k % 2 ? 'rgba(255,248,235,.2)' : 'rgba(30,10,40,.16)'; g.lineWidth = .7;
+    g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + Math.cos(a) * 5, y + Math.sin(a) * 5, x + Math.cos(a + .9) * 9, y + Math.sin(a + .9) * 9); g.stroke();
+  }
+  vignette.width = W; vignette.height = H;
+  const v = vignette.getContext('2d'), gr = v.createRadialGradient(W / 2, H * .46, 250, W / 2, H / 2, 820);
+  gr.addColorStop(0, 'rgba(20,8,40,0)'); gr.addColorStop(1, 'rgba(20,8,40,.45)');
+  v.fillStyle = gr; v.fillRect(0, 0, W, H);
+}
+
+/* ---------- timeline: how many stitches are unravelled ---------- */
+function unravelled(t) {
+  if (t < 2.45) return 0;
+  if (t < 2.85) return 12 * out(seg(t, 2.45, 2.65));
+  if (t < 3.05) return 12 + 20 * out(seg(t, 2.85, 3.05));
+  if (t < 3.8) return lerp(32, 240, seg(t, 3.05, 3.8) ** 1.3);
+  if (t < 6.7) return lerp(240, N, seg(t, 3.8, 6.7) ** 1.35);
+  if (t < 8.25) return N;
+  return N * (1 - sine(seg(t, 8.25, 11.4)));
+}
+const radius = p => 12 + (RMAX - 12) * Math.sqrt(p / N);
+// stitch currently being pulled / knitted
+function frontier(p) {
+  const n = Math.min(Math.floor(p), N - 1), row = Math.floor(n / COLS), k = p >= N ? COLS : p - row * COLS;
+  const col = row % 2 ? k : COLS - k;       // yarn snakes: right-to-left, then back
+  return {row, k, x: clamp(col * CW, 4, W - 4), y: row * CH + 6, color: GRID[row][clamp(Math.floor(col), 0, COLS - 1)]};
+}
+
+function drawFabric(p) {
+  if (p <= 0) { ctx.drawImage(fabric, 0, 0, W, H); return; }
+  if (p >= N) return;
+  const f = frontier(p), y = (f.row + 1) * CH;
+  if (y < H) ctx.drawImage(fabric, 0, y * S, W * S, (H - y) * S, 0, y, W, H - y);
+  const done = f.k * CW, x0 = f.row % 2 ? done : 0, w = W - done;
+  if (w > 0) ctx.drawImage(fabric, x0 * S, f.row * CH * S, w * S, CH * S, x0, f.row * CH, w, CH + .5);
+  // live loops along the open edge
+  ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+  for (let i = 0; i < COLS; i++) {
+    const inRow = f.row % 2 ? i * CW >= done : (i + 1) * CW <= W - done;
+    const j = inRow ? f.row : f.row + 1;
+    if (j >= ROWS) continue;
+    ctx.strokeStyle = shade(GRID[j][i], .12);
+    ctx.beginPath(); ctx.ellipse(i * CW + 8, j * CH + 1, 4.6, 6.5, 0, Math.PI, 2 * Math.PI); ctx.stroke();
+  }
+}
+
+/* ---------- loose yarn ---------- */
+function yarn(a, c, color, sag, crimp, alpha = 1) {
+  const b = {x: (a.x + c.x) / 2, y: Math.max(a.y, c.y) * .35 + (a.y + c.y) * .325 + sag};
+  const len = Math.hypot(c.x - a.x, c.y - a.y), steps = Math.max(12, Math.ceil(len / 4));
+  const path = new Path2D();
+  for (let s = 0; s <= steps; s++) {
+    const u = s / steps, q = bez(a, b, c, u), w = Math.sin(u * len / 6.5) * crimp * Math.sin(Math.PI * u);
+    const nx = -(c.y - a.y) / (len || 1), ny = (c.x - a.x) / (len || 1);
+    s ? path.lineTo(q.x + nx * w, q.y + ny * w) : path.moveTo(q.x, q.y);
+  }
+  ctx.globalAlpha = alpha; ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(24,10,36,.75)'; ctx.lineWidth = 9; ctx.stroke(path);
+  ctx.strokeStyle = color; ctx.lineWidth = 6; ctx.stroke(path);
+  ctx.strokeStyle = 'rgba(255,245,225,.45)'; ctx.lineWidth = 1.3; ctx.setLineDash([4, 6]); ctx.stroke(path); ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+}
+// the tempting thread in the top-right corner
+function looseEnd(t) {
+  const born = seg(t, 11.4, 11.9), grow = t >= 11.4 ? out(born) : 1;
+  const sway = Math.sin(t * 2 * Math.PI * 4 / T) * 9;
+  const bounce = t >= 11.4 ? Math.sin((t - 11.4) * 9) * 46 * Math.exp(-(t - 11.4) * 2.6) * (1 - seg(t, 12.4, 13)) : 0;
+  return {x: HANG.x + (sway + bounce) * grow, y: lerp(6, HANG.y, grow)};
+}
+function drawLooseEnd(end) {
+  yarn({x: 1214, y: 2}, end, '#ee5248', 26, 3.5);
+  ctx.strokeStyle = '#ee5248'; ctx.lineWidth = 4;
+  for (const d of [-7, 0, 7]) { ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.quadraticCurveTo(end.x + d * .3, end.y + 9, end.x + d, end.y + 16); ctx.stroke(); }
+}
+
+/* ---------- ball of yarn, made of the rows it has swallowed ---------- */
+function drawBall(x, y, R, rot, p) {
+  ctx.fillStyle = 'rgba(14,4,26,.34)';
+  ctx.beginPath(); ctx.ellipse(x + R * .1, y + R * .92, R * .95, R * .17, 0, 0, 7); ctx.fill();
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.fillStyle = '#8e2a38'; ctx.fill(); ctx.clip();
+  ctx.rotate(rot); ctx.lineCap = 'round';
+  const total = 46, have = clamp(Math.ceil(total * p / N), 4, total), w = clamp(R * .033, 2, 4.8);
+  for (let k = 0; k < have; k++) {
+    const row = Math.floor(k / total * ROWS), color = GRID[row][Math.floor(hash(k + 5) * COLS)];
+    const squeeze = .08 + hash(k + 9) * .7, off = (hash(k + 2) - .5) * R * .8;
+    ctx.save(); ctx.rotate(k * 2.4);
+    for (let m = -3; m <= 3; m++) {
+      ctx.beginPath(); ctx.ellipse(0, off + m * w * 1.02, R * 1.12, R * squeeze, 0, 0, Math.PI);
+      ctx.strokeStyle = shade(color, -.45); ctx.lineWidth = w + 1.4; ctx.stroke();
+      ctx.strokeStyle = shade(color, m % 2 ? .1 : 0); ctx.lineWidth = w; ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.rotate(-rot);
+  const g = ctx.createRadialGradient(-R * .35, -R * .45, R * .05, 0, 0, R * 1.05);
+  g.addColorStop(0, 'rgba(255,240,215,.34)'); g.addColorStop(.45, 'rgba(255,240,215,0)'); g.addColorStop(1, 'rgba(22,6,36,.62)');
+  ctx.fillStyle = g; ctx.fillRect(-R, -R, 2 * R, 2 * R);
+  ctx.restore();
+}
+
+/* ---------- the magpie (feet at 0,0, facing right) ---------- */
+function shape(fill, fn) { ctx.fillStyle = fill; ctx.beginPath(); fn(); ctx.fill(); }
+function drawWing(angle, color) {
+  ctx.save(); ctx.translate(-2, -45); ctx.scale(1, angle);
+  shape(color, () => { ctx.moveTo(15, 4); ctx.quadraticCurveTo(6, -50, -30, -72); ctx.lineTo(-30, -56); ctx.lineTo(-42, -58); ctx.lineTo(-35, -42); ctx.lineTo(-46, -40); ctx.quadraticCurveTo(-34, -12, -16, 4); });
+  shape('#f4f0e8', () => { ctx.ellipse(-8, -20, 8, 18, -.5, 0, 7); });
+  ctx.restore();
+}
+const sprite = document.createElement('canvas');
+function drawBird(b) {                              // painted off-screen so the shadow falls once
+  const main = ctx, w = 340, h = 300;
+  if (sprite.width !== w * S) { sprite.width = w * S; sprite.height = h * S; }
+  ctx = sprite.getContext('2d');
+  ctx.setTransform(S, 0, 0, S, 0, 0); ctx.clearRect(0, 0, w, h);
+  paintBird(b, w / 2, h * .72);
+  ctx = main;
+  ctx.save(); ctx.shadowColor = 'rgba(18,4,32,.6)'; ctx.shadowBlur = 9 * S; ctx.shadowOffsetY = 5 * S;
+  ctx.drawImage(sprite, b.x - w / 2, b.y - h * .72, w, h); ctx.restore();
+}
+function paintBird(b, x, y) {
+  const s = 1.42, sq = b.squash || 0;
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(b.dir * s * (1 + sq), s * (1 - sq)); ctx.rotate(b.tilt || 0);
+  const flying = b.flap !== undefined;
+  // legs
+  ctx.strokeStyle = '#d8894a'; ctx.lineWidth = 4; ctx.lineCap = ctx.lineJoin = 'round';
+  for (const [hip, ph] of [[-9, 0], [7, Math.PI]]) {
+    const run = b.run !== undefined ? Math.sin(b.run + ph) : 0, lift = b.run !== undefined ? Math.max(0, Math.cos(b.run + ph)) * 8 : 0;
+    const fx = hip + run * 13 - (flying ? 14 : 0), fy = flying ? -10 : -lift;
+    ctx.beginPath(); ctx.moveTo(hip, -18); ctx.lineTo(fx - 4, (fy - 18) / 2); ctx.lineTo(fx, fy); ctx.lineTo(fx + 9, fy); ctx.stroke();
+  }
+  if (flying) drawWing(b.flap * .85, '#141b2e');
+  // tail
+  shape('#181522', () => { ctx.moveTo(-14, -52); ctx.quadraticCurveTo(-60, -62, -90, -88); ctx.quadraticCurveTo(-104, -88, -98, -74); ctx.quadraticCurveTo(-68, -40, -20, -26); });
+  shape('#1f8f97', () => { ctx.moveTo(-22, -46); ctx.quadraticCurveTo(-62, -56, -96, -84); ctx.quadraticCurveTo(-70, -48, -24, -36); });
+  // body, belly
+  shape('#181522', () => ctx.ellipse(0, -37, 33, 25, -.28, 0, 7));
+  shape('#f4f0e8', () => ctx.ellipse(5, -28, 24, 15, -.22, 0, 7));
+  // head
+  ctx.save(); ctx.translate(18, -52); ctx.rotate(b.head || 0); ctx.translate(-18, 52);
+  shape('#181522', () => ctx.arc(22, -63, 20, 0, 7));
+  shape('#181522', () => { ctx.moveTo(14, -80); ctx.quadraticCurveTo(6, -92, -2, -88); ctx.quadraticCurveTo(8, -84, 8, -74); });
+  shape('#4b546d', () => { ctx.moveTo(37, -72); ctx.quadraticCurveTo(54, -70, 66, -60); ctx.quadraticCurveTo(52, -59, 38, -60); });
+  shape('#333a4f', () => { ctx.moveTo(38, -60); ctx.lineTo(61, -59); ctx.quadraticCurveTo(50, -52, 36, -54); });
+  const eye = b.eye ?? 1, er = 8.6 + (b.wide || 0) * 3;
+  if (eye < .15) { ctx.strokeStyle = '#f4f0e8'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(28, -64, 6, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
+  else {
+    shape('#fffaf0', () => ctx.ellipse(28, -67, er, er * eye, 0, 0, 7));
+    shape('#181522', () => ctx.ellipse(30 + (b.lookX || 0), -67 + (b.lookY || 0), 4.4 - (b.wide || 0), (4.4 - (b.wide || 0)) * eye, 0, 0, 7));
+    shape('#fff', () => ctx.arc(31.5 + (b.lookX || 0), -69 + (b.lookY || 0), 1.4, 0, 7));
+  }
+  ctx.restore();
+  // near wing
+  if (flying) drawWing(b.flap, '#26365a');
+  else {
+    const open = b.open || 0;
+    ctx.save(); ctx.translate(6, -46); ctx.rotate(open);
+    shape('#26365a', () => { ctx.moveTo(6, -2); ctx.quadraticCurveTo(-12, -16, -54, 8); ctx.lineTo(-44, 11); ctx.lineTo(-50, 17); ctx.quadraticCurveTo(-14, 30, 4, 14); ctx.quadraticCurveTo(12, 6, 6, -2); });
+    shape('#1f8f97', () => { ctx.moveTo(-18, 8); ctx.quadraticCurveTo(-34, 6, -52, 9); ctx.quadraticCurveTo(-32, 20, -14, 18); });
+    shape('#f4f0e8', () => ctx.ellipse(-6, 1, 12, 5.5, .12, 0, 7));
+    ctx.restore();
+  }
+  ctx.restore();
+}
+const beak = b => ({x: b.x + b.dir * 82, y: b.y - 85});
+
+/* ---------- where everything is at time t ---------- */
+const flapping = t => Math.sin(t * 26);
+function ballAt(t, p) {
+  const R = radius(p);
+  if (t < 8.25) {
+    const wob = seg(t, 3.8, 4.4) * (1 - seg(t, 6.6, 7));
+    return {x: 640 + Math.sin(t * 3.1) * 26 * wob, y: 706 - R, R};
+  }
+  // rides the growing edge, paying yarn back
+  const u = seg(t, 8.25, 11.4), edge = p >= N ? 720 : (Math.floor(p / COLS) + 1) * CH;
+  const sweep = 640 + Math.sin((t - 8.25) * 3.4) * 390 * smooth(seg(t, 8.25, 8.9));
+  const home = smooth(seg(u, .66, 1));
+  return {x: lerp(sweep, 1210, home), y: Math.min(706, edge + 8) - R, R: R * (1 - .5 * seg(u, .9, 1))};
+}
+function birdAt(t, ball) {
+  const blink = [.35, 1.05, 4.6, 7.05, 10.95, 12.6].some(k => Math.abs(t - k) < .07) ? .05 : 1;
+  const top = {x: ball.x, y: ball.y - ball.R + 6};
+  const grabAt = {x: HANG.x - 82, y: HANG.y + 85};
+  let b;
+  if (t < 1.5) {                                   // whistling innocently, then noticing
+    const see = t >= .75;
+    b = {x: PERCH.x, y: PERCH.y, dir: see ? 1 : -1, head: see ? -.34 * out(seg(t, .75, .95)) : 0,
+         wide: see ? out(seg(t, .95, 1.1)) : 0, lookX: see ? 1.5 : 0, squash: Math.sin(seg(t, 1.25, 1.5) * Math.PI) * .16};
+  } else if (t < 2.3) {
+    const u = sine(seg(t, 1.5, 2.3)), q = bez(PERCH, {x: 800, y: 130}, grabAt, u);
+    b = {x: q.x, y: q.y, dir: 1, flap: flapping(t), tilt: -.2 * Math.sin(u * Math.PI), wide: 1 - u};
+  } else if (t < 3.05) {                           // two tugs
+    const jerk = Math.sin(seg(t, 2.45, 2.7) * Math.PI) + Math.sin(seg(t, 2.82, 3.05) * Math.PI) * 1.4;
+    b = {x: grabAt.x - jerk * 34, y: grabAt.y + jerk * 22, dir: 1, flap: flapping(t), tilt: -jerk * .2, eye: jerk > .3 ? .05 : 1};
+  } else if (t < 3.8) {                            // down onto the newborn ball
+    const u = sine(seg(t, 3.05, 3.8)), q = bez(grabAt, {x: 930, y: 250}, top, u);
+    b = {x: q.x, y: q.y, dir: u < .55 ? 1 : -1, flap: flapping(t), tilt: .15 * Math.sin(u * Math.PI)};
+  } else if (t < 6.7) {                            // log-rolling
+    b = {x: top.x, y: top.y, dir: -1, run: t * 19, open: .42 + Math.sin(t * 15) * .34, tilt: Math.sin(t * 7) * .09, wide: seg(t, 5.8, 6.2) * .5};
+  } else if (t < 7.05) {                           // proud
+    const u = seg(t, 6.7, 6.85);
+    b = {x: top.x, y: top.y, dir: 1, eye: .05, head: -.3 * u, squash: -.07 * u};
+  } else if (t < 8.25) {                           // ...there is nothing left
+    const look = t < 7.35 ? -1 : t < 7.65 ? 1 : -1;
+    const shiver = t > 7.65 && t < 8.0 ? Math.sin(t * 70) * 3.2 : 0;
+    const stare = t >= 8.0;
+    b = {x: top.x + shiver, y: top.y, dir: stare ? 1 : look, wide: 1, lookX: stare ? -2 : 1, squash: Math.sin(seg(t, 8.05, 8.25) * Math.PI) * .2, open: shiver ? .25 : 0};
+  } else if (t < 9.75) {                           // knitting it all back, fast
+    const vx = Math.cos((t - 8.25) * 3.4);
+    b = {x: top.x, y: top.y, dir: vx > 0 ? 1 : -1, run: t * 23, open: .5 + Math.sin(t * 18) * .4, tilt: .12};
+  } else if (t < 10.9) {
+    const b0 = ballAt(9.75, unravelled(9.75)), from = {x: b0.x, y: b0.y - b0.R + 6};
+    const u = sine(seg(t, 9.75, 10.9)), q = bez(from, {x: (from.x + PERCH.x) / 2 - 140, y: 120}, PERCH, u);
+    b = {x: q.x, y: q.y, dir: u < .75 ? (PERCH.x > from.x ? 1 : -1) : -1, flap: flapping(t), tilt: .14 * Math.sin(u * Math.PI)};
+  } else {                                         // that thread again. don't look.
+    const look = t >= 11.75 && t < 12.45;
+    b = {x: PERCH.x, y: PERCH.y, dir: look ? 1 : -1, head: look ? -.34 : 0, wide: look ? 1 : 0, lookX: look ? 1.5 : 0,
+         squash: Math.sin(seg(t, 10.9, 11.2) * Math.PI) * .2};
+  }
+  if (b.eye === undefined) b.eye = blink;
+  return b;
+}
+
+/* ---------- little extras ---------- */
+function backdrop(t) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#140c26'); g.addColorStop(1, '#2b1a42');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (let k = 0; k < 90; k++) {                    // cross-stitch stars behind the world
+    const x = hash(k + 40) * W, y = hash(k + 80) * H, r = 2 + hash(k + 7) * 3;
+    ctx.globalAlpha = .18 + .32 * (.5 + .5 * Math.sin(t * 2 * Math.PI * (2 + k % 4) / T + k));
+    ctx.strokeStyle = '#d9c9f0'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+function smoke(t, p) {
+  const chimney = 25 * COLS;
+  if (p >= chimney) return;
+  for (let k = 0; k < 4; k++) {
+    const u = (t * 5 / T + k / 4) % 1, x = 368 + Math.sin(u * 5 + k) * 10 + u * 46, y = 298 - u * 130, r = 9 + u * 17;
+    ctx.globalAlpha = .85 * Math.sin(Math.PI * u) * (1 - p / chimney);
+    ctx.fillStyle = '#f4efe6'; ctx.beginPath();
+    for (const [dx, dy, k2] of [[0, 0, 1], [-.85, .35, .7], [.9, .25, .75]]) { ctx.moveTo(x + dx * r + r * k2, y + dy * r); ctx.arc(x + dx * r, y + dy * r, r * k2, 0, 7); }
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function mark(x, y, text, a, size = 44, color = '#ffd154') {
+  if (a <= 0) return;
+  ctx.save(); ctx.translate(x, y); ctx.scale(.5 + .5 * a, .5 + .5 * a);
+  ctx.font = `900 ${size}px system-ui,sans-serif`; ctx.textAlign = 'center';
+  ctx.lineWidth = 7; ctx.lineJoin = 'round'; ctx.strokeStyle = '#1c1230'; ctx.strokeText(text, 0, 0);
+  ctx.fillStyle = color; ctx.fillText(text, 0, 0); ctx.restore();
+}
+const pop = (t, a, b) => out(seg(t, a, a + .12)) * (1 - seg(t, b - .08, b));
+
+/* ---------- frame ---------- */
+function render(t) {
+  t = ((t % T) + T) % T;
+  const p = unravelled(t), ball = ballAt(t, p), bird = birdAt(t, ball);
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  backdrop(t);
+  const jolt = (t > 2.45 && t < 3.3) ? Math.sin(t * 55) * 6 * Math.exp(-(t < 2.82 ? t - 2.45 : t - 2.82) * 11) : 0;
+  ctx.save(); ctx.translate(jolt, jolt * .4); drawFabric(p); ctx.restore();
+  if (p < N) smoke(t, p);
+  const hasBall = t >= 3.05 && t < 11.4;
+
+  if (t < 2.3) drawLooseEnd(looseEnd(t));
+  else if (t >= 11.4) drawLooseEnd(looseEnd(t));
+
+  if (p > 0 && p < N && t < 11.4) {
+    const f = frontier(p);
+    const inBeak = t < 3.5;
+    const to = inBeak ? beak(bird) : {x: ball.x + ball.R * (f.x > ball.x ? .55 : -.55), y: ball.y - ball.R * .55};
+    if (p > 600) for (const d of [.55, 1.15]) {        // motion trail of the whipping thread
+      const q = t < 8 ? p - d * COLS : p + d * COLS;
+      if (q > 0 && q < N) { const g = frontier(q); yarn(g, to, shade(g.color, .25), 40, 4, .25); }
+    }
+    yarn(f, to, shade(f.color, .25), inBeak ? 60 : 34, 4.5);
+  }
+  if (hasBall) {
+    const spin = t < 8.25 ? -unravelled(t) / N * 26 : Math.sin((t - 8.25) * 3.4) * 390 / 70 - unravelled(t) / N * 9;
+    drawBall(ball.x, ball.y, ball.R, spin, p);
+  }
+  drawBird(bird);
+
+  mark(bird.x + 20, bird.y - 152, '!', pop(t, .95, 1.5), 56);
+  mark(bird.x, bird.y - 150, '?', pop(t, 7.2, 7.95), 52);
+  mark(bird.x + 20, bird.y - 152, '!', pop(t, 11.8, 12.4), 56);
+  const tune = (t - 12.55 + T) % T;                  // the innocent note carries over the loop seam
+  mark(bird.x - 76, bird.y - 104 - seg(tune, 0, 1.2) * 30, '♫', pop(tune, 0, 1.2), 46, '#fff6e4');
+  if (t > 7.6 && t < 8.2) {                           // cold breath
+    const u = seg(t, 7.6, 8.2);
+    ctx.fillStyle = `rgba(220,230,255,${.55 * (1 - u)})`;
+    for (const k of [0, 1, 2]) { ctx.beginPath(); ctx.arc(bird.x + bird.dir * (96 + u * 40 + k * 9), bird.y - 82 - k * 8 - u * 12, 6 + u * 9 - k, 0, 7); ctx.fill(); }
+  }
+  ctx.drawImage(vignette, 0, 0, W, H);
+}
+
+/* ---------- run ---------- */
+function resize() {
+  const w = Math.min(innerWidth, innerHeight * W / H) || W;
+  cv.style.width = w + 'px'; cv.style.height = w * H / W + 'px';
+  const s = clamp(Math.round(w * (devicePixelRatio || 1) / W * 4) / 4, .5, 2);
+  if (s !== S) { S = s; build(); }
+  cv.width = W * S; cv.height = H * S;
+  if (frozen !== null) render(frozen);
+}
+const q = new URLSearchParams(location.search).get('t');   // ?t=4.5 freezes a frame
+const frozen = q === null ? null : +q;
+addEventListener('resize', resize);
+resize();
+
+// self-check: the loop closes on a whole fabric and the yarn never teleports
+console.assert(unravelled(0) === 0 && unravelled(T - 1e-6) === 0, 'loop is not closed');
+for (let t = 1 / 60; t < T; t += 1 / 60) console.assert(Math.abs(unravelled(t) - unravelled(t - 1 / 60)) < 3 * COLS, 'jump at ' + t);
+
+if (frozen === null) {
+  let start;
+  requestAnimationFrame(function tick(now) {
+    start ??= now;
+    render((now - start) / 1000);
+    requestAnimationFrame(tick);
+  });
+}
+</script>
+</body>
+</html>

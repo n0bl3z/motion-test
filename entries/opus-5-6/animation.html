@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Буря в стакане</title>
+<style>
+html,body{margin:0;height:100%;background:#0d3b45;overflow:hidden}
+body{display:grid;place-items:center}
+canvas{display:block;width:min(100vw,177.778vh);height:min(56.25vw,100vh)}
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="Капитан размешивает чай; в стакане шторм, в шторме пароход, в каюте парохода тот же капитан размешивает чай"></canvas>
+<script>
+'use strict';
+/* Мир W: внутренность стакана (море, пароход). Каюта C живёт в иллюминаторе парохода,
+   стакан стоит на столе в каюте, внутри него снова W. Камера за цикл проходит ровно один виток. */
+const T = 12, TAU = Math.PI * 2;
+const VW = 1600, VH = 900;              // кадр в единицах мира
+const PORT = 80, CAB_R = 1100;          // радиус иллюминатора снаружи / в единицах каюты
+const p = PORT / CAB_R, g = .085;       // масштаб каюты в мире, масштаб стакана в каюте
+const GLASS = [236, 91];                // где в каюте начало координат стакана
+const RIM = -1300, HOLD = 700, BOT = 1900, GW = 1200;
+const TABLE = GLASS[1] + BOT * g;
+
+const K = {
+  night:'#0d3b45', teal:'#1d6b6e', mint:'#8fc8ad', haze:'#f6e6a6', cream:'#fff0d2', steam:'#dcebd8',
+  lemon:'#fbd83f', rind:'#f1b41c', coral:'#e4523b', indigo:'#2b2a66', deep:'#19183f',
+  pink:'#ea9f95', rose:'#c9646a', plum:'#4a1c3d', skin:'#f3b48b', silver:'#cfd8e0', steel:'#7484a6', ruby:'#5c181d'
+};
+const SEA = ['#f4b950','#ec9731','#db7220','#bd4d1b','#90301b','#631d1e','#451327'];
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d', {alpha:false});
+let time = 0, tau = 0, flash = 0, theta = 0, boil = 0, px = 1;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const clamp = (x,a=0,b=1) => x<a?a:x>b?b:x;
+const smooth = (a,b,x) => { x = clamp((x-a)/(b-a)); return x*x*(3-2*x); };
+const cyc = (n,ph=0) => Math.sin(TAU*(n*tau+ph));     // только целые n: иначе цикл порвётся
+const mod = (a,b) => ((a%b)+b)%b;
+function rng(s){ return () => { s = s+0x6D2B79F5|0; let t = Math.imul(s^s>>>15,1|s); t = t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+
+/* ---------- печатное зерно: вложенные плотности одного поля порогов, всегда в экранном масштабе ---------- */
+const TILE = 384, LV = 12;
+const field = (() => { const r = rng(7), f = new Float32Array(TILE*TILE); for (let i=0;i<f.length;i++) f[i]=r(); return f; })();
+const tiles = new Map();
+function grain(color, d){
+  const lv = Math.round(clamp(d)*LV); if (!lv) return null;
+  const key = color+lv; let pat = tiles.get(key);
+  if (!pat){
+    const c = document.createElement('canvas'); c.width = c.height = TILE;
+    const x = c.getContext('2d'), im = x.createImageData(TILE,TILE), n = parseInt(color.slice(1),16);
+    for (let i=0;i<field.length;i++) if (field[i] < lv/LV){ im.data[i*4]=n>>16; im.data[i*4+1]=n>>8&255; im.data[i*4+2]=n&255; im.data[i*4+3]=255; }
+    x.putImageData(im,0,0); pat = ctx.createPattern(c,'repeat'); tiles.set(key,pat);
+  }
+  pat.setTransform(ctx.getTransform().inverse().translate(boil*137%TILE, boil*89%TILE).scale(px*1.25));
+  return pat;
+}
+const scaleNow = () => { const m = ctx.getTransform(); return Math.hypot(m.a,m.b); };
+// Запечённый зернистый градиент: H точек нарастания 0..1 и ещё H сплошного цвета. Один fill вместо clip + полос.
+const RW = 256, ramps = new Map();
+function bake(w,h,color,density){
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'), im = x.createImageData(w,h), d = new Uint32Array(im.data.buffer), n = parseInt(color.slice(1),16);
+  const abgr = (255<<24 | (n&255)<<16 | (n&0xff00) | n>>16)>>>0, r = rng(w*31+h);
+  for (let y=0,i=0;y<h;y++) for (let X=0;X<w;X++,i++) if (r() < density(X,y)) d[i] = abgr;
+  x.putImageData(im,0,0); return c;
+}
+function ramp(color,H){
+  const key = color+H; let q = ramps.get(key);
+  if (!q) ramps.set(key, q = ctx.createPattern(bake(RW,2*H,color,(x,y) => y/H),'repeat-x'));
+  return q;
+}
+// плотность 0 в (x0,y0), max в (x1,y1), дальше растёт до сплошной
+function shade(path,x0,y0,x1,y1,color,max=.7,rule='nonzero'){
+  const L = Math.hypot(x1-x0,y1-y0)/max, ideal = L*scaleNow()/(px*1.25), ang = Math.atan2(y1-y0,x1-x0);
+  if (ideal < 7) return;
+  if (ideal > 1448){ // shortcut: сверхкрупный план рисуем полосами через clip; таких форм на экране единицы
+    ctx.save(); if (path) ctx.clip(path,rule); ctx.translate(x0,y0); ctx.rotate(ang);
+    for (let i=1;i<=LV;i++){ ctx.fillStyle = grain(color,i/LV); ctx.fillRect(L*i/LV,-4000,i==LV?4000:L/LV,8000); }
+    ctx.restore(); return;
+  }
+  const H = 2**Math.max(3,Math.round(Math.log2(ideal))), pat = ramp(color,H), k = L/H;
+  pat.setTransform(new DOMMatrix().translateSelf(x0,y0).rotateSelf(ang*180/Math.PI-90).scaleSelf(k).translateSelf(boil*137%RW,0));
+  ctx.fillStyle = pat; path ? ctx.fill(path,rule) : ctx.fillRect(-3000,-3000,6000,6000);
+}
+const halos = new Map();
+function halo(x,y,R,color,k){ // k: плотность в центре
+  const ideal = R*scaleNow()/(px*1.25); if (ideal < 4) return;
+  const H = 2**clamp(Math.round(Math.log2(ideal)),2,9), key = color+k+H; let c = halos.get(key);
+  if (!c) halos.set(key, c = bake(2*H,2*H,color,(a,b) => k*(1-Math.hypot(a-H,b-H)/H)));
+  at(x,y,(boil%4)*TAU/4,() => ctx.drawImage(c,-R,-R,2*R,2*R));
+}
+// пересекает ли прямоугольник в текущих координатах экран
+function vis(x0,y0,x1,y1){
+  const m = ctx.getTransform(), X = [], Y = [];
+  for (const [x,y] of [[x0,y0],[x1,y0],[x0,y1],[x1,y1]]){ X.push(m.a*x+m.c*y+m.e); Y.push(m.b*x+m.d*y+m.f); }
+  return Math.max(...X)>0 && Math.min(...X)<cv.width && Math.max(...Y)>0 && Math.min(...Y)<cv.height;
+}
+const P = d => new Path2D(d);
+const fill = (c,path) => { ctx.fillStyle = c; path ? ctx.fill(path) : ctx.fill(); };
+const line = (c,w,path) => { ctx.strokeStyle = c; ctx.lineWidth = w; path ? ctx.stroke(path) : ctx.stroke(); };
+function disc(x,y,r,c,ry=r,rot=0){ ctx.beginPath(); ctx.ellipse(x,y,r,ry,rot,0,TAU); fill(c); }
+function rr(x,y,w,h,r){ const q = new Path2D(); q.roundRect(x,y,w,h,r); return q; }
+function at(x,y,rot,fn){ ctx.save(); ctx.translate(x,y); if (rot) ctx.rotate(rot); fn(); ctx.restore(); }
+
+/* ---------- ложка: одно движение на все уровни ---------- */
+function spoon(){
+  const a = TAU*4*tau, sx = 640*Math.sin(a);
+  return { x:sx, y:430+30*Math.cos(a), hx:-930+.3*sx, hy:-2520+80*Math.cos(a) };
+}
+function drawSpoon(){
+  const s = spoon(), dx = s.hx-s.x, dy = s.hy-s.y, L = Math.hypot(dx,dy);
+  at(s.x,s.y,Math.atan2(dy,dx)+Math.PI/2,() => {
+    const b = P(`M-34 40 L-27 ${-L} C-30 ${-L-70} -78 ${-L-120} -78 ${-L-230} C-78 ${-L-330} 78 ${-L-330} 78 ${-L-230} C78 ${-L-120} 30 ${-L-70} 27 ${-L} L34 40Z`);
+    fill(K.silver,b); shade(b,-6,0,30,0,K.steel,.9);
+    ctx.fillStyle = '#fff'; ctx.fillRect(-20,-L,8,L);
+  });
+}
+
+/* ---------- море ---------- */
+const W = [ // базовая линия, амплитуда, длина волны, циклов за T, фаза
+  [66,15,190,5,.1],[104,24,290,5,.55],[158,36,420,4,.2],[222,44,610,4,.0],[330,52,760,3,.62],[432,66,980,3,.3],[575,46,700,4,.8]];
+function crest(i,x){
+  const [,,l,n,ph] = W[i];
+  const s = .72*Math.sin(TAU*(x/l - n*tau + ph)) + .28*Math.sin(TAU*(x/(l*.43) - (n+3)*tau + ph*3));
+  return Math.pow((s+1)/2,1.7);
+}
+function waveY(i,x){
+  const s = i<3 ? spoon() : null;
+  const push = s ? -W[i][1]*1.5*Math.exp(-(((x-s.x)/150)**2)) : 0;
+  return W[i][0] - W[i][1]*(2*crest(i,x)-.9) + push;
+}
+function wave(i){
+  const A = W[i][1], X = 1260, st = i<2?14:20, n = Math.ceil(2*X/st), ys = [], cs = [];
+  for (let k=0;k<=n;k++){ const x = -X+k*st; ys.push(waveY(i,x)); cs.push(crest(i,x)); }
+  const body = new Path2D(); body.moveTo(-X,BOT); for (let k=0;k<=n;k++) body.lineTo(-X+k*st,ys[k]); body.lineTo(X,BOT); body.closePath();
+  fill(SEA[i],body);
+  if (i<6) shade(body,0,W[i][0]+A*.3,0,W[i][0]+A*3.2,SEA[Math.min(6,i+1)],.75);
+  const band = (off,th,color) => { // штрих, который утолщается под гребнем
+    ctx.beginPath(); ctx.moveTo(-X,ys[0]+off);
+    for (let k=0;k<=n;k++) ctx.lineTo(-X+k*st,ys[k]+off*(1.25-.25*cs[k]));
+    for (let k=n;k>=0;k--) ctx.lineTo(-X+k*st,ys[k]+off*(1.25-.25*cs[k])+th*smooth(.25,1,cs[k]));
+    fill(color);
+  };
+  if (i<5) { band(A*1.05,A*.16,SEA[i+1]); band(A*1.6,A*.12,SEA[i+1]); }
+  else { band(A*.9,A*.1,SEA[i-2]); band(A*1.35,A*.07,SEA[i-2]); }
+  if (i>5) return;                       // глубина чая без пены
+  // пена с рваным нижним краем
+  ctx.beginPath(); ctx.moveTo(-X,ys[0]);
+  for (let k=0;k<=n;k++) ctx.lineTo(-X+k*st,ys[k]-.5);
+  for (let k=n;k>=0;k--){ const x=-X+k*st, c=smooth(.42,1,cs[k]); ctx.lineTo(x,ys[k]+A*c*(.42+.2*Math.sin(x*.075+i)+.12*Math.sin(x*.19+TAU*3*tau))); }
+  fill(K.cream);
+}
+
+/* ---------- небо ---------- */
+const CLOUDS = (() => { const r = rng(21), out = [];
+  for (let i=0;i<30;i++){ const row = i<13?0:1, x = i<13 ? -1230+i*205 : -1250+(i-13)*158;
+    const y = row==0 ? -405-r()*70 : -560-r()*600, s = row==0 ? .8+r()*.35 : 1.3+r()*.9, puffs = [];
+    for (let k=0;k<7;k++){ const q=(k-3)/3; puffs.push([q*150*s+(r()-.5)*30, (r()-.6)*34*s+q*q*22*s, (74-46*q*q+r()*18)*s, r()]); }
+    out.push({x,y,s,puffs,ph:r(),n:1+(r()*2|0)}); }
+  return out.sort((a,b)=>a.y-b.y); })();
+function clouds(){
+  for (const c of CLOUDS){
+    if (!vis(c.x-290*c.s,c.y-160*c.s,c.x+290*c.s,c.y+160*c.s)) continue;
+    const dx = 34*cyc(c.n,c.ph), dy = 9*cyc(c.n+1,c.ph), q = new Path2D();
+    for (const [x,y,r,f] of c.puffs){ const R = r*(1+.06*cyc(2,f)); q.moveTo(c.x+dx+x+R,c.y+dy+y); q.arc(c.x+dx+x,c.y+dy+y,R,0,TAU); }
+    fill(K.steam,q); shade(q,0,c.y+dy-30*c.s,0,c.y+dy+72*c.s,K.teal,.8);
+  }
+}
+function lemon(x,y,r,rot){
+  if (!vis(x-r*1.75,y-r*1.75,x+r*1.75,y+r*.6)) return;
+  halo(x,y,r*1.75,K.haze,1.4);
+  disc(x,y,r,K.rind); disc(x,y,r*.93,K.cream);
+  at(x,y,rot,() => { for (let i=0;i<10;i++) at(0,0,i*TAU/10,() => {
+    const s = P(`M0 ${-r*.09} C${r*.05} ${-r*.3} ${r*.2} ${-r*.6} ${r*.235} ${-r*.74} C${r*.24} ${-r*.87} ${-r*.24} ${-r*.87} ${-r*.235} ${-r*.74} C${-r*.2} ${-r*.6} ${-r*.05} ${-r*.3} 0 ${-r*.09}Z`);
+    fill(K.lemon,s); shade(s,0,-r*.45,0,-r*.9,'#f59a23',.45);
+    line(K.cream,r*.012,P(`M${-r*.06} ${-r*.42}L${-r*.1} ${-r*.66}M${r*.05} ${-r*.5}L${r*.08} ${-r*.72}`));
+  }); });
+}
+function sugar(x,i,s,tilt){ // кубик-айсберг
+  if (!vis(x-s,-300,x+s,400)) return;
+  at(x,waveY(i,x)-s*.22,tilt+.07*cyc(3,x*.01),() => {
+    const f = P(`M${-s*.62} ${-s*.42}L${s*.28} ${-s*.3}L${s*.28} ${s*.7}L${-s*.62} ${s*.6}Z`), d = P(`M${s*.28} ${-s*.3}L${s*.7} ${-s*.56}L${s*.7} ${s*.42}L${s*.28} ${s*.7}Z`), t = P(`M${-s*.62} ${-s*.42}L${-s*.16} ${-s*.66}L${s*.7} ${-s*.56}L${s*.28} ${-s*.3}Z`);
+    fill('#fffaf0',f); shade(f,0,-s*.2,0,s*.7,K.mint,.5); fill(K.mint,d); shade(d,0,-s*.3,0,s*.6,K.teal,.6); fill('#ffffff',t);
+  });
+}
+const STRIKES = [[.95,-470,1],[6.35,300,2],[9.0,-900,3]];
+function flashAt(t){ let f = 0; for (const [s] of STRIKES){ const d = t-s; if (d>=0 && d<.75) f = Math.max(f, d<.09 ? d/.09 : Math.exp(-(d-.09)*5)*(.82+.18*Math.cos(d*26))); } return calm ? 0 : f; }
+function bolts(){
+  for (const [s,x0,seed] of STRIKES){ const d = time-s; if (d<0 || d>.5 || calm) continue;
+    const r = rng(seed*97), pts = [[x0,-420]]; for (let k=1;k<=9;k++) pts.push([x0+(k%2?1:-1)*(26+r()*44)+k*9*(seed==2?-1:1), -420+k*57+(k%2?-16:16)]);
+    const w = (seed==3?36:20)*(1-smooth(.12,.5,d)), up = [], dn = [];
+    pts.forEach(([x,y],k) => { const q = w*(1-k/9.5); up.push([x-q/2,y]); dn.unshift([x+q/2,y]); });
+    ctx.beginPath(); [...up,...dn].forEach((v,k) => k?ctx.lineTo(...v):ctx.moveTo(...v)); ctx.closePath();
+    ctx.lineJoin='miter'; line(K.lemon,w*.5); fill('#fff');
+    const [bx,by] = pts[4]; ctx.beginPath(); ctx.moveTo(bx,by); ctx.lineTo(bx+(seed==2?-70:70),by+50); ctx.lineTo(bx+(seed==2?-60:60),by+110); line('#fff',w*.35);
+  }
+}
+const DROPS = (() => { const r = rng(5); return Array.from({length:170},() => [r()*2500-1250,r()*1100,40+r()*60,4+(r()*3|0)]); })();
+function rain(){
+  const s = scaleNow()*VW/cv.width, a = .5*smooth(.05,.3,s)*(1-smooth(1.7,3.4,s)); if (a<=0) return;
+  ctx.globalAlpha = a; ctx.beginPath();
+  for (const [x,y,l,n] of DROPS){ const Y = mod(y+n*1100*2*tau,1100)-560, X = x-Y*.22; ctx.moveTo(X,Y); ctx.lineTo(X-l*.22,Y+l); }
+  ctx.lineCap='round'; line(K.cream,2.6); ctx.globalAlpha = 1;
+}
+
+/* ---------- пароход (начало координат: центр иллюминатора) ---------- */
+const HULL = P('M-352 -148 C-200 -118 120 -112 424 -196 C404 -70 352 60 300 150 L-268 150 C-322 80 -352 -40 -352 -148Z');
+const SHIP_X = -70;
+function shipPose(){
+  const l = waveY(3,SHIP_X-230), r = waveY(3,SHIP_X+230), m = waveY(3,SHIP_X);
+  return { y:(l+r+m*2)/4-112, th:Math.atan2(r-l,460)*.8 };
+}
+function smoke(){
+  for (let i=0;i<9;i++){ const q = mod(i/9+3*tau,1), e = Math.pow(q,.8);
+    disc(-214-e*400,-446-e*96+16*Math.sin(q*9),(20+62*e)*smooth(0,.12,q)*(1-smooth(.72,1,q)),q<.35?K.cream:K.steam); }
+}
+function ship(){
+  if (vis(-700,-640,430,-110)) {
+  smoke();
+  // снасти и вымпел
+  line(K.deep,5,P('M232 -160L232 -472')); line(K.deep,2.5,P('M232 -466L412 -194M232 -466L52 -366'));
+  const wv = k => 9*Math.sin(TAU*(6*tau)-k*1.5);
+  fill(K.coral,P(`M232 -470 Q190 ${-476+wv(1)} 160 ${-462+wv(2)} T96 ${-448+wv(3)} Q160 ${-440+wv(2)} 232 -430Z`));
+  // труба
+  at(-206,-262,-.07,() => { const f = rr(-46,-176,92,190,6); fill(K.coral,f); ctx.fillStyle=K.cream; ctx.fillRect(-46,-138,92,34); shade(f,-20,0,50,0,K.plum,.6); fill(K.deep,rr(-52,-184,104,20,6)); });
+  // надстройка
+  const h = rr(-262,-262,392,150,[14,14,0,0]), b = rr(-152,-356,216,100,[12,12,0,0]);
+  fill(K.cream,b); shade(b,0,-330,0,-240,K.pink,.6); fill(K.cream,h); shade(h,-120,0,-290,0,K.pink,.65); shade(h,0,-200,0,-110,K.pink,.45);
+  fill(K.coral,rr(-176,-372,264,22,8)); fill(K.coral,rr(-280,-274,428,18,7));
+  for (const x of [-132,-62,8]) { fill(K.deep,rr(x-4,-334,50,50,8)); fill(K.lemon,rr(x,-330,42,42,6)); }
+  for (const x of [-226,-148,-70,8,70]) { disc(x+12,-196,24,K.deep); disc(x+12,-196,18,K.lemon); }
+  }
+  // корпус
+  fill(K.indigo,HULL); shade(HULL,0,-60,0,150,K.deep,.8); shade(HULL,250,0,420,-30,'#5a5fb0',.6);
+  ctx.save(); ctx.clip(HULL); ctx.fillStyle=K.coral; ctx.fillRect(-400,112,900,60); ctx.restore();
+  line(K.cream,15,P('M-354 -146 C-200 -116 120 -110 426 -194'));
+  ctx.fillStyle = K.cream; ctx.font = '700 40px Georgia,"Times New Roman",serif'; ctx.textAlign='center';
+  at(228,-52,-.13,() => ctx.fillText('БУРЯ',0,0));
+  // спасательный круг и якорь
+  ctx.beginPath(); ctx.arc(-218,-36,34,0,TAU); line(K.cream,20); for (let i=0;i<4;i++){ ctx.beginPath(); ctx.arc(-218,-36,34,i*TAU/4-.3,i*TAU/4+.3); line(K.coral,20); }
+  // кольцо иллюминатора
+  disc(0,0,107,K.deep); disc(0,0,103,K.rind);
+  const ring = new Path2D(); ring.arc(0,0,103,0,TAU); shade(ring,-10,-20,60,90,'#8a4a1c',.8);
+  for (let i=0;i<10;i++) { const a=i*TAU/10+.3; disc(92*Math.cos(a),92*Math.sin(a),5,K.cream); }
+  disc(0,0,PORT+3,K.deep);
+}
+function splash(){ // брызги у форштевня и кормы
+  for (let i=0;i<14;i++){ const q = mod(i/14*3+6*tau+i*.137,1), sd = i%3?1:-1, a = 1.2+.5*Math.sin(i*7);
+    disc(sd>0?300+q*150*(.4+(i%5)*.2):-280-q*90, 92-Math.sin(q*Math.PI)*(70+30*(i%4))*a*.6+q*50, 11*(1-q)+2, K.cream); }
+}
+
+/* ---------- мир целиком ---------- */
+function drawWorld(M,depth){
+  setM(M);
+  const sp = shipPose(), S = mul([1,0,0,0],[Math.cos(sp.th),Math.sin(sp.th),SHIP_X,sp.y]);
+  const MS = mul(M,S), MC = mul(MS,[p,0,0,0]);
+  const rp = Math.hypot(MC[0],MC[1])*CAB_R;
+  const far = Math.max(...corners().map(([x,y]) => Math.hypot(x-MC[2],y-MC[3])));
+  if (far < rp*.985) return drawCabin(MC,depth);           // камера уже внутри каюты
+
+  const sky = ctx.createLinearGradient(0,-620,0,90);
+  sky.addColorStop(0,K.night); sky.addColorStop(.45,K.teal); sky.addColorStop(.82,K.mint); sky.addColorStop(1,K.haze);
+  ctx.fillStyle = sky; ctx.fillRect(-1300,RIM-20,2600,1700);
+  shade(null,0,-60,0,-520,K.night,.55);
+  lemon(400,52+10*cyc(2,.2),262,TAU/10*tau*2);
+  if (flash>.02){ ctx.globalAlpha = flash*.5; ctx.fillStyle = K.cream; ctx.fillRect(-1300,RIM,2600,1500); ctx.globalAlpha = 1; }
+  clouds(); bolts();
+  wave(0); sugar(-760,1,120,.1); sugar(812,1,90,-.14);
+  drawSpoon(); wave(1); sugar(-600,2,150,-.1); wave(2);
+  setM(MS); ship();
+  if (rp > 1.2*px){ ctx.save(); ctx.beginPath(); ctx.arc(0,0,PORT,0,TAU); ctx.clip(); drawCabin(MC,depth); ctx.restore();
+    setM(MS); const s = scaleNow()*VW/cv.width, a = .55*(1-smooth(1.6,4.5,s)); // блик стекла тает, когда подлетаем
+    if (a>0){ ctx.globalAlpha=a; ctx.lineCap='round'; ctx.beginPath(); ctx.arc(0,0,64,3.5,4.5); line('#fff',9); ctx.beginPath(); ctx.arc(0,0,64,4.68,4.85); line('#fff',9); ctx.globalAlpha=1; }
+  } else disc(0,0,PORT,K.pink);
+  splash();
+  setM(M); wave(3); wave(4); wave(5); wave(6); rain();
+}
+
+/* ---------- стакан в подстаканнике (координаты мира) ---------- */
+const INNER = P(`M${-GW} ${RIM}L${GW} ${RIM}L${GW-50} ${BOT-60}L${-GW+50} ${BOT-60}Z`);
+const HOLDER = (() => { // ажур: дырки через evenodd
+  let d = `M-1290 ${HOLD}L1290 ${HOLD}L1225 1800L-1225 1800Z`;
+  for (let i=-4;i<=4;i++) if (Math.abs(i)>1) { const x=i*262; d += `M${x-88} 1420L${x-88} 1130A88 120 0 0 1 ${x+88} 1130L${x+88} 1420Z`; }
+  for (let i=-4;i<=4;i++) if (Math.abs(i)>1) { const x=i*262; d += `M${x} 1490L${x+80} 1590L${x} 1690L${x-80} 1590Z`; }
+  d += 'M-330 1330A330 330 0 1 0 330 1330A330 330 0 1 0 -330 1330Z';
+  return P(d); })();
+function drawGlass(MW,depth){
+  setM(MW);
+  // ручка
+  const hd = P('M1230 860 C1500 700 1840 860 1800 1160 C1770 1420 1480 1480 1225 1600');
+  ctx.lineCap='round'; line(K.steel,150,hd); line(K.silver,104,hd); line('#fff',18,P('M1330 800 C1520 740 1760 870 1752 1080'));
+  // задняя кромка и пар над стаканом
+  ctx.beginPath(); ctx.ellipse(0,RIM,GW+30,78,0,Math.PI,TAU); line('#e9f6ee',34);
+  ctx.save(); ctx.clip(INNER); drawWorld(MW,depth+1); ctx.restore(); setM(MW);
+  // стекло
+  const wall = P(`M${-GW-20} ${RIM}L${-GW+30} ${BOT}M${GW+20} ${RIM}L${GW-30} ${BOT}`);
+  ctx.globalAlpha=.9; line('#e9f6ee',52,wall); ctx.globalAlpha=.42;
+  fill('#fff',P(`M-1110 ${RIM+130}L-1010 ${RIM+130}L-1000 ${HOLD}L-1090 ${HOLD}Z`)); fill('#fff',P(`M-975 ${RIM+130}L-945 ${RIM+130}L-938 ${HOLD}L-966 ${HOLD}Z`)); fill('#fff',P(`M1040 ${RIM+130}L1110 ${RIM+130}L1090 ${HOLD}L1030 ${HOLD}Z`));
+  ctx.globalAlpha=1; ctx.beginPath(); ctx.ellipse(0,RIM,GW+30,78,0,0,Math.PI); line('#e9f6ee',40);
+  // подстаканник
+  ctx.fillStyle = K.silver; ctx.fill(HOLDER,'evenodd');
+  shade(HOLDER,200,0,1280,0,K.steel,.92,'evenodd'); shade(HOLDER,-820,0,-1300,0,K.steel,.75,'evenodd');
+  line(K.steel,20,HOLDER);
+  // медальон: лимон-солнце над волнами
+  disc(0,1330,300,K.indigo); for (let i=0;i<12;i++) at(0,1370,-Math.PI/2+(i-5.5)*.27,() => { ctx.fillStyle=K.lemon; ctx.fillRect(150,-11,88,22); });
+  ctx.beginPath(); ctx.arc(0,1370,118,Math.PI,TAU); fill(K.lemon);
+  ctx.save(); ctx.beginPath(); ctx.arc(0,1330,300,0,TAU); ctx.clip(); for (let j=0;j<3;j++){ ctx.beginPath(); for (let k=0;k<7;k++) ctx.arc(-360+k*120+(j%2)*60,1450+j*72,60,Math.PI,TAU); line(K.silver,24); } ctx.restore();
+  ctx.beginPath(); ctx.arc(0,1330,318,0,TAU); line('#f3f7fa',36);
+  fill('#eef3f7',rr(-1340,HOLD-50,2680,150,60)); shade(rr(-1340,HOLD-50,2680,150,60),300,0,1340,0,K.steel,.8);
+  for (let i=-10;i<=10;i++) disc(i*122,HOLD+25,26,K.steel);
+  const base = P(`M-1235 1780L1235 1780L1340 ${BOT}L-1340 ${BOT}Z`); fill('#eef3f7',base); shade(base,0,0,1300,0,K.steel,.9);
+}
+function steam(){ // над стаканом, в координатах мира
+  ctx.lineCap='round';
+  for (let j=0;j<4;j++){ const x0=-640+j*430, h=1500+300*(j%2);
+    const L=[],R=[]; for (let k=0;k<=22;k++){ const q=k/22, y=RIM-40-q*h, w=(120+60*Math.sin(j*2+q*5))*Math.sin(Math.PI*Math.min(1,q*1.02))**.8;
+      const x=x0+q*190*Math.sin(TAU*(q*1.3-2*tau)+j*1.7)+q*140; L.push([x-w,y]); R.unshift([x+w,y]); }
+    ctx.beginPath(); [...L,...R].forEach((v,k)=>k?ctx.lineTo(...v):ctx.moveTo(...v)); ctx.closePath();
+    ctx.globalAlpha=.42; fill('#fff6e6'); ctx.globalAlpha=1; }
+}
+
+/* ---------- каюта ---------- */
+function captain(){
+  const sway = -theta*34, wow = flash, look = cyc(1,.15)*2, blink = Math.max(...[2.1,5.4,7.7,11.2].map(b => 1-smooth(0,.11,Math.abs(time-b))));
+  const br = 4*cyc(4,.1);
+  at(sway*.5,0,-theta*.25,() => {
+    // бушлат
+    const coat = P('M-640 420 C-640 190 -590 70 -430 30 C-330 0 -120 0 -50 34 C40 74 74 170 84 420Z');
+    fill(K.indigo,coat); shade(coat,-300,0,-640,0,K.deep,.85); shade(coat,0,120,0,330,K.deep,.7);
+    line(K.deep,7,P('M-190 120L-176 420')); for (const y of [186,236]) { disc(-232,y,12,K.rind); disc(-128,y,12,K.rind); }
+    // левая рука на столе
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    line(K.deep,120,P('M-540 170L-520 214L-390 224')); line(K.indigo,108,P('M-540 164L-520 206L-392 216'));
+    line(K.rind,11,P('M-372 166L-366 268M-392 166L-388 270')); 
+    const fist = P('M-352 178 C-300 164 -262 178 -254 210 C-250 246 -290 262 -352 258Z'); fill(K.skin,fist); shade(fist,0,205,0,262,K.coral,.45); line('#c96a55',4,P('M-262 206L-300 204M-262 226L-302 226'));
+    // голова
+    at(-222+sway*.4,-86+br,.05+look*.008-theta*.3,() => {
+      disc(-128,8,30,K.skin,40); disc(-128,8,15,'#d97d62',22);
+      const face = P('M-122 -90 C-128 10 -110 80 0 92 C104 84 128 20 118 -90Z'); fill(K.skin,face); shade(face,-20,0,-130,0,K.coral,.5);
+      halo(84,34,44,K.coral,.7); halo(-62,40,40,K.coral,.6);
+      // борода
+      const w = k => 5*cyc(4,k*.13), beard = P(`M-136 6 C-112 34 -96 40 -70 44 C-20 30 60 30 92 44 C108 40 120 24 126 2 C150 ${70+w(1)} 142 ${140+w(2)} 104 ${168+w(2)} C96 ${206+w(3)} 58 ${216+w(3)} 40 ${206+w(3)} C22 ${238+w(4)} -22 ${240+w(4)} -40 ${208+w(4)} C-72 ${220+w(5)} -104 ${200+w(5)} -108 ${170+w(5)} C-152 ${150+w(6)} -166 ${70+w(6)} -136 6Z`);
+      fill(K.cream,beard); shade(beard,20,110,-110,190,K.pink,.75);
+      ctx.lineCap='round'; line('#e3b99a',5,P(`M-84 96 Q-92 ${132+w(1)} -76 ${164+w(5)}M-34 116 Q-38 ${152+w(2)} -26 ${190+w(4)}M22 120 Q24 ${152+w(2)} 20 ${188+w(4)}M74 100 Q84 ${130+w(1)} 70 ${164+w(3)}`));
+      // рот приоткрывается на вспышке
+      disc(26,82,22,K.plum,5+15*wow);
+      // глаза косят на стакан
+      for (const [x,r] of [[-26,23],[70,21]]) { const o = 1-blink; disc(x,-20,r+5*wow,'#fff',Math.max(2,(r+7*wow)*o)); if (o>.35){ disc(x+9+look,-13,11,K.deep,11*o); disc(x+13+look,-18,3.6,'#fff'); }
+        line('#c96a55',5,P(`M${x-r} ${-20+r*.75} Q${x} ${-10+r} ${x+r} ${-20+r*.75}`)); }
+      // нос и усы
+      const mu = 4*cyc(8), nose = new Path2D(); 
+      const mus = P(`M34 42 C0 24 -56 40 -78 ${64+mu} C-92 ${78+mu} -112 ${74+mu} -122 ${58+mu} C-122 ${106+mu} -72 ${120+mu} -28 100 C0 92 18 82 34 68 C48 82 62 90 84 94 C120 ${100+mu} 150 ${90+mu} 154 ${52+mu} C142 ${66+mu} 126 ${66+mu} 114 56 C94 34 56 28 34 42Z`);
+      fill('#fffaf0',mus); shade(mus,0,70,0,112,K.pink,.55);
+      nose.ellipse(40,22,34,29,.1,0,TAU); fill('#ee8263',nose); shade(nose,46,20,14,48,K.coral,.8); disc(52,10,8,'#ffd0b0',6);
+      // брови
+      const up = 6+20*wow; line('#fffaf0',19,P(`M-56 ${-52-up*.8} Q-28 ${-72-up} 2 ${-54-up*.6}M48 ${-54-up*.6} Q74 ${-72-up} 98 ${-50-up*.8}`));
+      // фуражка
+      at(0,-10*wow,-.015*wow*3,() => {
+        const crown = P('M-150 -122 C-186 -196 -120 -238 0 -240 C126 -240 190 -198 146 -122Z'); fill(K.cream,crown); shade(crown,-10,0,-170,0,K.pink,.7);
+        const bandp = P('M-140 -134 C-60 -152 70 -152 138 -134 L130 -76 C60 -94 -60 -94 -132 -76Z'); fill(K.indigo,bandp); shade(bandp,0,0,-140,0,K.deep,.8);
+        const vis = P('M-116 -84 C-40 -104 74 -104 128 -84 C142 -62 120 -54 96 -60 C40 -76 -20 -74 -84 -56 C-114 -50 -128 -66 -116 -84Z'); fill(K.deep,vis); line('#6a6fc0',5,P('M-84 -78 C-20 -92 60 -92 108 -78'));
+        disc(12,-124,27,K.rind); at(12,-124,0,()=>{ line(K.indigo,6,P('M0 -15L0 15M-9 -7L9 -7M-15 3C-12 17 12 17 15 3')); });
+      });
+    });
+  });
+}
+function arm(){ // правая рука держит ложку: кисть приходит из координат стакана
+  const s = spoon(), hx = GLASS[0]+s.hx*g, hy = GLASS[1]+s.hy*g+14, ex = -18+(hx-157)*.4, ey = 112;
+  ctx.lineCap='round'; ctx.lineJoin='round';
+  const a = Math.atan2(hy-ey,hx-ex), wx = hx-Math.cos(a)*52, wy = hy-Math.sin(a)*52;
+  const sl = P(`M-96 84 Q${ex-34} ${ey+46} ${ex} ${ey} L${wx} ${wy}`);
+  line(K.deep,98,sl); line(K.indigo,84,sl); line('#4a4da0',8,P(`M${ex-34} ${ey-14} L${wx-34} ${wy+4}`));
+  at(wx,wy,a,() => {
+    fill(K.deep,rr(-14,-50,44,100,14)); line(K.rind,9,P('M-2 -40L-2 40M16 -40L16 40'));
+    const palm = P('M26 -36 C54 -44 84 -30 88 -4 C88 24 60 42 26 36Z'); fill(K.skin,palm); shade(palm,40,0,20,34,K.coral,.6);
+  });
+  at(hx,hy,0,() => { for (const [x,y,r] of [[8,-18,-.35],[12,-2,-.15],[10,14,.05]]) at(x,y,r,() => { const f = rr(-24,-9,46,18,9); fill(K.skin,f); line('#c96a55',2.6,f); }); at(-14,-20,-.9,() => { const f = rr(-20,-10,42,20,10); fill(K.skin,f); line('#c96a55',2.6,f); }); });
+}
+function drawCabin(MC,depth){
+  setM(MC);
+  const MW = mul(MC,[g,0,...GLASS]);
+  // весь экран внутри стакана: каюта больше не видна
+  const inside = corners().every(([x,y]) => { const [a,b] = inv(MW,x,y); return Math.abs(a)<GW-60 && b>RIM+100 && b<HOLD-60; });
+  if (inside) return drawWorld(MW,depth+1);
+
+  ctx.fillStyle = K.pink; ctx.fillRect(-CAB_R,-CAB_R,2*CAB_R,2*CAB_R);
+  for (let x=-1080;x<1100;x+=120){ ctx.fillStyle='#d98379'; ctx.fillRect(x,-1100,6,1500); ctx.fillStyle='#f4b5a8'; ctx.fillRect(x+6,-1100,4,1500); }
+  shade(null,-300,-60,-900,-260,K.rose,.85); shade(null,500,100,1050,300,K.rose,.8);
+  // балка потолка
+  ctx.fillStyle=K.plum; ctx.fillRect(-1100,-1100,2200,650); ctx.fillStyle=K.rose; ctx.fillRect(-1100,-462,2200,16);
+  // окно: горизонт остаётся ровным, пока каюта качается
+  at(596,-176,0,() => {
+    disc(0,0,190,K.plum); disc(0,0,178,K.rind); const rg = new Path2D(); rg.arc(0,0,178,0,TAU); shade(rg,0,0,120,130,'#8a4a1c',.85);
+    for (let i=0;i<8;i++) disc(162*Math.cos(i*TAU/8+.2),162*Math.sin(i*TAU/8+.2),8,K.cream);
+    ctx.save(); ctx.beginPath(); ctx.arc(0,0,144,0,TAU); ctx.clip(); ctx.rotate(-theta*2.2); ctx.translate(0,cyc(4,.2)*22);
+    const sk = ctx.createLinearGradient(0,-170,0,30); sk.addColorStop(0,K.teal); sk.addColorStop(.7,K.mint); sk.addColorStop(1,K.haze); ctx.fillStyle=sk; ctx.fillRect(-260,-260,520,520);
+    if (flash>.02){ ctx.globalAlpha=flash*.8; ctx.fillStyle=K.cream; ctx.fillRect(-260,-260,520,520); ctx.globalAlpha=1; }
+    const sx = spoon().x*.32; ctx.fillStyle=K.silver; ctx.fillRect(sx-24,-260,48,330); ctx.fillStyle=K.steel; ctx.fillRect(sx+6,-260,18,330);
+    for (let j=0;j<4;j++){ ctx.beginPath(); ctx.moveTo(-260,300); for (let x=-260;x<=260;x+=10){ const s=(Math.sin(TAU*(x/(120+j*36)-(5-j%2)*tau+j*.3))+1)/2; ctx.lineTo(x,30+j*32-(11+j*4)*s**1.6); } ctx.lineTo(260,300); fill(SEA[j+1]); }
+    ctx.restore(); ctx.globalAlpha=.5; ctx.lineCap='round'; ctx.beginPath(); ctx.arc(0,0,118,3.5,4.4); line('#fff',12); ctx.globalAlpha=1;
+  });
+  // портрет чайника
+  at(-660,-330,-theta*1.6+.02,() => { line(K.plum,4,P('M-60 40L0 -30L60 40'));
+    fill(K.rind,rr(-124,40,248,196,8)); fill(K.teal,rr(-102,62,204,152,4));
+    at(0,150,0,() => { fill(K.cream,P('M-48 -30 C-62 40 62 40 48 -30Z')); ctx.beginPath(); ctx.arc(-58,-4,18,1.2,5.2); line(K.cream,8); line(K.cream,12,P('M46 10 Q70 0 76 -26')); fill(K.coral,rr(-50,-42,100,14,7)); disc(0,-48,8,K.coral); }); });
+  // лампа
+  at(20,-460,-theta*2.4+.03*cyc(4,.1),() => { line(K.plum,7,P('M0 -40L0 60')); const sh = P('M-26 56L26 56L104 136L-104 136Z');
+    ctx.globalAlpha=.16; fill(K.haze,P('M-100 136L100 136L560 900L-560 900Z')); ctx.globalAlpha=1; disc(0,138,34,'#fff7d0',24); fill(K.teal,sh); shade(sh,10,0,-100,0,K.night,.8); fill(K.rind,rr(-110,130,220,12,6)); });
+  captain();
+  // стол
+  const top = P('M-1100 252L1100 252L1100 1100L-1100 1100Z'); fill(K.teal,top);
+  ctx.fillStyle='#3d9189'; ctx.fillRect(-1100,TABLE-14,2200,24);
+  shade(top,0,TABLE+20,0,TABLE+390,K.night,.8);
+  ctx.beginPath(); for (let x=-1100,k=0;x<=1100;x+=40,k++) ctx.lineTo(x,TABLE+(k%2?56:86)); ctx.lineJoin='miter'; line(K.cream,9);
+  for (let x=-1080;x<=1100;x+=80) { disc(x+20,TABLE+110,8,K.coral); }
+  // сахар и лимон: те же предметы, что плавают в море
+  const slide = theta*150;
+  at(560+slide*.5,TABLE,0,() => { const cube = (x,y,s,r) => at(x,y,r,() => { const f=rr(-s/2,-s,s,s,4); fill('#fffaf0',f); shade(f,-s*.1,0,s*.5,0,K.mint,.7); }); 
+    const plate = P('M-128 -16 C-100 10 100 10 128 -16Z'); fill(K.cream,plate); shade(plate,0,0,120,0,K.pink,.7); cube(-58,-10,46,0); cube(-6,-10,46,0); cube(-32,-56,46,.08); 
+    ctx.save(); ctx.beginPath(); ctx.rect(20,-140,140,132); ctx.clip(); disc(70,-10,54,K.rind); disc(70,-10,49,K.cream); for (let i=0;i<5;i++) at(70,-10,-Math.PI/2+(i-2)*.6,() => fill(K.lemon,P('M6 0L40 -11Q46 0 40 11Z'))); ctx.restore(); });
+  at(792+slide,TABLE-46,slide/46,() => { const l = P('M-66 0 C-52 -50 40 -54 58 -12 C74 -10 78 8 60 12 C40 54 -50 50 -66 0Z'); fill(K.lemon,l); shade(l,-10,0,60,30,K.rind,.8); });
+  // стакан
+  disc(GLASS[0]+20,TABLE+4,150,K.night,9);
+  setM(MW); drawSpoon(); setM(MC); arm();
+  // шторм подсвечивает каюту; сам стакан рисуем после, чтобы вспышка била из него
+  if (flash>.02){ const gr = ctx.createRadialGradient(GLASS[0],20,40,GLASS[0],20,720); gr.addColorStop(0,`rgba(255,246,205,${.62*flash})`); gr.addColorStop(1,'rgba(255,246,205,0)');
+    ctx.globalCompositeOperation='soft-light'; ctx.fillStyle=gr; ctx.fillRect(-CAB_R,-CAB_R,2*CAB_R,2*CAB_R); ctx.globalCompositeOperation='screen'; ctx.globalAlpha=.4; ctx.fillRect(-CAB_R,-CAB_R,2*CAB_R,2*CAB_R); ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over'; }
+  drawGlass(MW,depth); setM(MW); steam();
+}
+
+/* ---------- подобия z -> A z + B: [Ar, Ai, Bx, By] ---------- */
+function mul(m,n){ return [m[0]*n[0]-m[1]*n[1], m[0]*n[1]+m[1]*n[0], m[0]*n[2]-m[1]*n[3]+m[2], m[0]*n[3]+m[1]*n[2]+m[3]]; }
+function inv(m,x,y){ const d=m[0]*m[0]+m[1]*m[1]; x-=m[2]; y-=m[3]; return [(m[0]*x+m[1]*y)/d,(m[0]*y-m[1]*x)/d]; }
+function setM(m){ ctx.setTransform(m[0],m[1],-m[1],m[0],m[2],m[3]); }
+const corners = () => [[0,0],[cv.width,0],[0,cv.height],[cv.width,cv.height]];
+
+function render(t){
+  time = mod(t,T); tau = time/T; flash = flashAt(time); boil = Math.floor(time*8); px = cv.width/1280;
+  const sp = shipPose(); theta = sp.th;
+  // один виток: мир -> иллюминатор -> стакан -> мир; камера идёт по M^u, поэтому стык гладкий
+  const A = p*g, c = Math.cos(theta), s = Math.sin(theta);
+  const Bx = SHIP_X + p*(c*GLASS[0]-s*GLASS[1]), By = sp.y + p*(s*GLASS[0]+c*GLASS[1]);
+  const u = tau - .74/(4*Math.PI)*Math.sin(4*Math.PI*tau);          // медлим на море и в каюте
+  const dr = 1-A*c, di = -A*s, dd = dr*dr+di*di, fx = (Bx*dr+By*di)/dd, fy = (By*dr-Bx*di)/dd; // неподвижная точка
+  const k = Math.pow(A,-u), cr = Math.cos(-theta*u)*k, ci = Math.sin(-theta*u)*k;
+  const w = Math.sin(Math.PI*u)**2, f = cv.width/VW;                // в каюте сдвигаем кадр к капитану
+  const ox = fx+305*w, oy = fy-45*w;
+  const V = [cr, ci, ox-(cr*fx-ci*fy), oy-(cr*fy+ci*fx)];
+  drawWorld(mul([f,0,cv.width/2,cv.height/2],V),0);
+  setM([1,0,0,0]); ctx.globalAlpha=.07; ctx.fillStyle=grain(K.deep,.5); ctx.fillRect(0,0,cv.width,cv.height); ctx.globalAlpha=1;
+}
+
+let quality = 1;
+function fit(){ const r = cv.getBoundingClientRect(), w = Math.max(320,Math.round(Math.min(1920,r.width*devicePixelRatio)*quality)); if (cv.width!==w){ cv.width=w; cv.height=Math.round(w*9/16); } }
+addEventListener('resize',() => { fit(); if (frozen!==null) render(frozen); });
+const h = /t=([\d.]+)/.exec(location.hash); let frozen = h ? +h[1] : null;   // #t=3.5 замораживает кадр
+window.seek = t => { frozen = t; render(t); };
+fit();
+for (const c of [K.teal,K.night,K.mint,K.steel,K.pink,K.rose,K.deep,K.coral,K.plum,K.rind,...SEA.slice(1)]) for (let H=32;H<=1024;H*=2) ramp(c,H); // без рывков на первом витке
+if (frozen!==null) render(frozen);
+let last = performance.now(), sum = 0, cnt = 0;
+(function loop(now){
+  const dt = now-last; last = now;
+  if (dt>0 && dt<250) { sum += dt; cnt++; }                // паузы фоновой вкладки не считаем
+  if (cnt==24){ if (sum/cnt>42 && quality>.5){ quality *= .8; fit(); } sum = cnt = 0; } // без GPU жертвуем разрешением, а не плавностью
+  if (frozen===null) render(now/1000);
+  requestAnimationFrame(loop);
+})(last);
+</script>
+</body>
+</html>

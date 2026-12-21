@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ORIZURU — Paper Crane &amp; The Tide</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0c121d;
+    display: grid;
+    place-items: center;
+  }
+  .stage {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+    overflow: hidden;
+    background: #f2e8da;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="c" aria-label="Orizuru — seamless 12-second origami paper crane and ocean tide motion artwork"></canvas>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  const W = 1280;
+  const H = 720;
+  const LOOP_DUR = 12.0;
+  const TAU = Math.PI * 2;
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // ---------- Deterministic PRNG ----------
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // ---------- Math & Easing ----------
+  const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const invLerp = (a, b, v) => clamp((v - a) / (b - a), 0, 1);
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const smootherstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * t * (t * (t * 6 - 15) + 10);
+  };
+  const easeOutCubic = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+  const easeInCubic = t => Math.pow(clamp(t, 0, 1), 3);
+  const easeOutBack = (t, s = 1.35) => {
+    t = clamp(t, 0, 1);
+    const u = t - 1;
+    return 1 + (s + 1) * u * u * u + s * u * u;
+  };
+
+  function bell(t, a, b, c, d) {
+    return smoothstep(a, b, t) * (1 - smoothstep(c, d, t));
+  }
+
+  function lerpRGB(c1, c2, t) {
+    t = clamp(t, 0, 1);
+    return [
+      c1[0] + (c2[0] - c1[0]) * t,
+      c1[1] + (c2[1] - c1[1]) * t,
+      c1[2] + (c2[2] - c1[2]) * t
+    ];
+  }
+  function rgbStr(c, a = 1) {
+    const r = Math.round(clamp(c[0], 0, 255));
+    const g = Math.round(clamp(c[1], 0, 255));
+    const b = Math.round(clamp(c[2], 0, 255));
+    return a >= 0.999 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${a.toFixed(3)})`;
+  }
+
+  // ---------- Procedural Washi Paper Grain (Generated Once) ----------
+  function createPaperCanvas() {
+    const size = 384;
+    const oc = document.createElement('canvas');
+    oc.width = size;
+    oc.height = size;
+    const octx = oc.getContext('2d');
+    const img = octx.createImageData(size, size);
+    const data = img.data;
+    const rnd = mulberry32(20261222);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const n = (rnd() - 0.5) * 26 + (rnd() - 0.5) * 14;
+      const v = clamp(128 + n, 0, 255);
+      data[i] = v;
+      data[i + 1] = clamp(v - 2, 0, 255);
+      data[i + 2] = clamp(v - 5, 0, 255);
+      data[i + 3] = 20;
+    }
+    octx.putImageData(img, 0, 0);
+
+    octx.lineCap = 'round';
+    for (let i = 0; i < 150; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const len = 10 + rnd() * 26;
+      const ang = rnd() * TAU;
+      const bend = (rnd() - 0.5) * 7;
+      const light = rnd() > 0.45;
+      octx.strokeStyle = light ? 'rgba(255,250,240,0.08)' : 'rgba(60,42,28,0.05)';
+      octx.lineWidth = 0.6 + rnd() * 0.85;
+      octx.beginPath();
+      octx.moveTo(x, y);
+      octx.quadraticCurveTo(
+        x + Math.cos(ang) * len * 0.5 - Math.sin(ang) * bend,
+        y + Math.sin(ang) * len * 0.5 + Math.cos(ang) * bend,
+        x + Math.cos(ang) * len,
+        y + Math.sin(ang) * len
+      );
+      octx.stroke();
+    }
+    return oc;
+  }
+  const paperTile = createPaperCanvas();
+  let paperPattern = null;
+
+  // ---------- Precomputed Periodic Particles, Stars & Clouds ----------
+  const rng = mulberry32(88421);
+  const MOTES = Array.from({ length: 44 }, () => ({
+    x0: rng() * W,
+    y0: 42 + rng() * 440,
+    r: 1.0 + rng() * 2.1,
+    ampX: 8 + rng() * 22,
+    ampY: 5 + rng() * 14,
+    driftCycles: rng() > 0.55 ? 1 : 0,
+    phase: rng() * TAU,
+    twinkleFreq: 1 + Math.floor(rng() * 3),
+    gold: rng() > 0.30
+  }));
+
+  const STARS = Array.from({ length: 64 }, () => ({
+    x: 36 + rng() * (W - 72),
+    y: 34 + rng() * 375,
+    r: 0.7 + rng() * 1.55,
+    phase: rng() * TAU,
+    freq: 1 + Math.floor(rng() * 2)
+  }));
+
+  // Positioned so clouds gracefully frame upper & lower sky without cluttering the Eclipse Sun core
+  const CLOUDS = [
+    { x0: 150,  y: 102, w: 235, h: 28, speed: 1, layer: 0, lobes: 3 },
+    { x0: 840,  y: 88,  w: 275, h: 32, speed: 1, layer: 0, lobes: 4 },
+    { x0: 1180, y: 155, w: 195, h: 24, speed: 1, layer: 0, lobes: 3 },
+    { x0: 290,  y: 195, w: 230, h: 28, speed: 2, layer: 1, lobes: 4 },
+    { x0: 1040, y: 238, w: 210, h: 25, speed: 2, layer: 1, lobes: 3 },
+    { x0: 60,   y: 392, w: 225, h: 22, speed: 1, layer: 1, lobes: 3 }
+  ];
+
+  const WAVE_SPRAYS = Array.from({ length: 30 }, () => ({
+    delay: rng() * 0.38,
+    vx: 65 + rng() * 220,
+    vy: -120 - rng() * 165,
+    r: 1.8 + rng() * 4.0,
+    gold: rng() > 0.52,
+    life: 0.65 + rng() * 0.55
+  }));
+
+  const PLUNGE_DROPS = Array.from({ length: 24 }, (_, i) => {
+    const side = (i % 2 === 0 ? 1 : -1);
+    const spread = 0.2 + rng() * 0.85;
+    return {
+      delay: rng() * 0.14,
+      vx: side * (48 + spread * 195),
+      vy: -140 - rng() * 155,
+      r: 1.6 + rng() * 3.5,
+      gold: rng() > 0.34,
+      life: 0.72 + rng() * 0.45
+    };
+  });
+
+  // ---------- 3D Origami Crane Mesh (Exact Watertight 26-Triangle Diamond) ----------
+  // Local coordinates:
+  //   Flat paper lies in XY plane (z = 0), +X = beak/front, -X = tail/back, ±Y = wings
+  //   When folded into crane: neck & tail rise along +Z, wings sweep wide along ±Y with dihedral +Z
+  const V_FLAT = [
+    [ 1.00,  0.00, 0.00], // 0 S0 beak
+    [ 0.72,  0.00, 0.00], // 1 S1 crown
+    [ 0.32,  0.00, 0.00], // 2 S2 chest
+    [ 0.00,  0.00, 0.00], // 3 S3 belly
+    [-0.32,  0.00, 0.00], // 4 S4 hip
+    [-1.00,  0.00, 0.00], // 5 S5 tail
+    [ 0.65, -0.35, 0.00], // 6 E1L
+    [ 0.28, -0.72, 0.00], // 7 E2L
+    [ 0.00, -1.00, 0.00], // 8 WL
+    [-0.35, -0.65, 0.00], // 9 E3L
+    [-0.70, -0.30, 0.00], // 10 E4L
+    [ 0.05, -0.26, 0.00], // 11 ML
+    [-0.24, -0.22, 0.00], // 12 M2L
+    [ 0.65,  0.35, 0.00], // 13 E1R
+    [ 0.28,  0.72, 0.00], // 14 E2R
+    [ 0.00,  1.00, 0.00], // 15 WR
+    [-0.35,  0.65, 0.00], // 16 E3R
+    [-0.70,  0.30, 0.00], // 17 E4R
+    [ 0.05,  0.26, 0.00], // 18 MR
+    [-0.24,  0.22, 0.00]  // 19 M2R
+  ];
+
+  // State 1: Diagonal valley + kite inward tuck (reveals cream underside cleanly)
+  const V_KITE = [
+    [ 1.06,  0.00,  0.06],
+    [ 0.74,  0.00,  0.03],
+    [ 0.34,  0.00, -0.10],
+    [ 0.00,  0.00, -0.17],
+    [-0.34,  0.00, -0.10],
+    [-1.05,  0.00,  0.07],
+    [ 0.62, -0.15,  0.17],
+    [ 0.25, -0.56,  0.26],
+    [-0.03, -0.82,  0.40],
+    [-0.34, -0.52,  0.24],
+    [-0.68, -0.15,  0.16],
+    [ 0.06, -0.22,  0.07],
+    [-0.24, -0.19,  0.05],
+    [ 0.62,  0.15,  0.17],
+    [ 0.25,  0.56,  0.26],
+    [-0.03,  0.82,  0.40],
+    [-0.34,  0.52,  0.24],
+    [-0.68,  0.15,  0.16],
+    [ 0.06,  0.22,  0.07],
+    [-0.24,  0.19,  0.05]
+  ];
+
+  // State 2: Sculpted prism torso + sweeping dihedral wings open wide
+  const V_WINGS = [
+    [ 1.04,  0.00,  0.14],
+    [ 0.74,  0.00,  0.17],
+    [ 0.36,  0.00, -0.14],
+    [-0.02,  0.00, -0.26],
+    [-0.36,  0.00, -0.14],
+    [-1.06,  0.00,  0.18],
+    [ 0.58, -0.07,  0.13],
+    [ 0.20, -0.70,  0.22],
+    [-0.18, -1.28,  0.38],
+    [-0.42, -0.62,  0.16],
+    [-0.65, -0.08,  0.13],
+    [ 0.08, -0.17,  0.11],
+    [-0.25, -0.14,  0.09],
+    [ 0.58,  0.07,  0.13],
+    [ 0.20,  0.70,  0.22],
+    [-0.18,  1.28,  0.38],
+    [-0.42,  0.62,  0.16],
+    [-0.65,  0.08,  0.13],
+    [ 0.08,  0.17,  0.11],
+    [-0.25,  0.14,  0.09]
+  ];
+
+  // State 3: Razor-sharp Iconic Origami Crane (Orizuru)
+  const V_CRANE = [
+    [ 1.32,  0.00,  0.46], // 0 S0 delicate sharp beak tip
+    [ 0.94,  0.00,  0.66], // 1 S1 sleek head crown
+    [ 0.36,  0.00, -0.14], // 2 S2 chest keel
+    [-0.02,  0.00, -0.26], // 3 S3 sculpted belly
+    [-0.36,  0.00, -0.14], // 4 S4 rear keel
+    [-1.24,  0.00,  0.70], // 5 S5 proud soaring tail
+    [ 0.72, -0.048, 0.44], // 6 E1L slender folded throat/neck
+    [ 0.18, -0.74,  0.22], // 7 E2L wing leading ridge
+    [-0.28, -1.48,  0.34], // 8 WL sweeping wingtip
+    [-0.44, -0.60,  0.14], // 9 E3L wing trailing ridge
+    [-0.72, -0.055, 0.36], // 10 E4L slender tail side
+    [ 0.08, -0.16,  0.14], // 11 ML shoulder diamond ridge
+    [-0.24, -0.14,  0.11], // 12 M2L hip diamond ridge
+    [ 0.72,  0.048, 0.44], // 13 E1R
+    [ 0.18,  0.74,  0.22], // 14 E2R
+    [-0.28,  1.48,  0.34], // 15 WR
+    [-0.44,  0.60,  0.14], // 16 E3R
+    [-0.72,  0.055, 0.36], // 17 E4R
+    [ 0.08,  0.16,  0.14], // 18 MR
+    [-0.24,  0.14,  0.11]  // 19 M2R
+  ];
+
+  const TRIS_L = [
+    [0, 1, 6, 0],
+    [1, 2, 6, 0],
+    [2, 11, 6, 0],
+    [2, 3, 11, 0],
+    [3, 4, 12, 0],
+    [3, 12, 11, 0],
+    [6, 11, 7, 1],
+    [7, 11, 8, 2],
+    [8, 11, 9, 2],
+    [11, 12, 9, 1],
+    [12, 10, 9, 1],
+    [4, 10, 12, 0],
+    [4, 5, 10, 0]
+  ];
+  const mirrorIdx = idx => idx < 6 ? idx : idx + 7;
+  const TRIS = [];
+  for (const [a, b, c, reg] of TRIS_L) {
+    TRIS.push([a, b, c, reg, -1]);
+    TRIS.push([mirrorIdx(a), mirrorIdx(c), mirrorIdx(b), reg, 1]);
+  }
+
+  // ---------- Rich 4-Stop Atmospheric Palette (Dawn -> Golden -> Twilight Tasogare -> Eclipse) ----------
+  const PAL = {
+    dawn: {
+      skyTop: [236, 224, 206],
+      skyMid: [244, 234, 218],
+      skyBot: [242, 217, 192],
+      sun: [222, 66, 46],
+      sunCore: [240, 108, 74],
+      mtnFar: [148, 159, 174],
+      mtnNear: [86, 110, 134],
+      cloud: [252, 246, 236],
+      cloudRim: [210, 184, 154],
+      sea0: [58, 94, 118],
+      sea1: [33, 63, 92],
+      sea2: [20, 41, 68],
+      sea3: [12, 25, 44],
+      foam: [248, 240, 226],
+      gold: [224, 170, 68],
+      ink: [20, 35, 58]
+    },
+    golden: {
+      skyTop: [226, 194, 156],
+      skyMid: [245, 212, 170],
+      skyBot: [246, 176, 124],
+      sun: [228, 64, 42],
+      sunCore: [250, 134, 74],
+      mtnFar: [122, 122, 144],
+      mtnNear: [64, 84, 112],
+      cloud: [254, 238, 214],
+      cloudRim: [222, 148, 96],
+      sea0: [48, 92, 112],
+      sea1: [26, 58, 86],
+      sea2: [16, 36, 62],
+      sea3: [10, 22, 40],
+      foam: [253, 244, 224],
+      gold: [240, 184, 76],
+      ink: [22, 34, 54]
+    },
+    twilight: {
+      // Rich Japanese tasogare dusk waypoint (prevents grey muddiness between Golden and Eclipse!)
+      skyTop: [34, 42, 78],
+      skyMid: [88, 56, 84],
+      skyBot: [184, 96, 78],
+      sun: [226, 60, 40],
+      sunCore: [246, 110, 64],
+      mtnFar: [48, 44, 72],
+      mtnNear: [28, 34, 58],
+      cloud: [124, 76, 88],
+      cloudRim: [236, 166, 94],
+      sea0: [34, 52, 82],
+      sea1: [22, 36, 62],
+      sea2: [14, 25, 46],
+      sea3: [9, 16, 32],
+      foam: [244, 214, 174],
+      gold: [240, 184, 84],
+      ink: [235, 182, 108]
+    },
+    eclipse: {
+      skyTop: [8, 15, 30],
+      skyMid: [14, 26, 48],
+      skyBot: [24, 36, 62],
+      sun: [216, 54, 36],
+      sunCore: [238, 94, 56],
+      mtnFar: [18, 30, 52],
+      mtnNear: [12, 22, 40],
+      cloud: [24, 39, 66],
+      cloudRim: [226, 170, 82],
+      sea0: [18, 34, 58],
+      sea1: [13, 25, 46],
+      sea2: [9, 18, 34],
+      sea3: [6, 12, 24],
+      foam: [236, 204, 150],
+      gold: [240, 190, 88],
+      ink: [238, 194, 110]
+    }
+  };
+
+  function getPalette(t) {
+    // Smooth progression Dawn -> Golden -> Twilight -> Eclipse -> Twilight -> Dawn
+    const goldenW = bell(t, 2.1, 3.8, 4.7, 5.9);
+    const eclipseW = bell(t, 5.4, 6.45, 8.15, 9.55);
+    // Twilight peaks cleanly on both edges of the Eclipse transition!
+    const twIn = bell(t, 4.75, 5.45, 5.75, 6.45);
+    const twOut = bell(t, 8.25, 9.05, 9.45, 10.45);
+    const twilightW = clamp(twIn + twOut, 0, 1);
+
+    const out = {};
+    for (const k of Object.keys(PAL.dawn)) {
+      let c = lerpRGB(PAL.dawn[k], PAL.golden[k], goldenW);
+      c = lerpRGB(c, PAL.twilight[k], twilightW * 0.85);
+      c = lerpRGB(c, PAL.eclipse[k], eclipseW);
+      out[k] = c;
+    }
+    out.goldenW = goldenW;
+    out.twilightW = twilightW;
+    out.eclipseW = eclipseW;
+    return out;
+  }
+
+  // ---------- Choreographed Camera & Crane Kinematics (Pure Function of t in [0, 12)) ----------
+  function getCamera(t) {
+    const flightEnv = bell(t, 2.8, 4.2, 8.2, 10.3);
+    const panX = Math.sin(smoothstep(2.8, 9.6, t) * TAU) * 44 * flightEnv;
+    const panY = -32 * bell(t, 3.0, 5.4, 7.6, 9.8);
+    // Always >= 1.00 so edges are never exposed!
+    const zoom = 1.0 + 0.055 * bell(t, 5.3, 6.75, 7.25, 8.95) + 0.015 * bell(t, 3.2, 4.2, 4.6, 5.5);
+    return { x: panX, y: panY, zoom };
+  }
+
+  // Smooth closed-loop position curve for the crane (exact return to (640, 326) at t=0 & t=12)
+  function getCranePosition(t) {
+    const breath = Math.sin(TAU * (t / LOOP_DUR) * 3);
+    const hoverEnv = 1 - bell(t, 2.4, 3.2, 9.1, 10.7);
+    const dip = Math.sin(invLerp(2.70, 3.12, t) * Math.PI);
+
+    // 5 smooth cumulative segments returning cleanly to dx = 0, dy = 0 by t = 11.0
+    const u1 = smootherstep(2.95, 4.35, t); // launch down-left to skim Great Wave crest
+    const u2 = smootherstep(4.25, 6.90, t); // sweep upward-right across the Giant Vermilion Sun!
+    const u3 = smootherstep(6.65, 8.00, t); // crest high right
+    const u4 = smootherstep(7.80, 9.06, t); // curved dive back to center mirror sea
+    const u5 = smootherstep(9.12, 10.95, t); // serene vertical rise back to origin
+
+    const dx = -238 * u1 + 258 * u2 + 215 * u3 - 235 * u4;
+    const dy =   86 * u1 - 144 * u2 -  54 * u3 + 314 * u4 - 202 * u5;
+
+    // Wingbeat body counter-bob
+    const beatEnv = bell(t, 2.95, 3.28, 7.75, 8.30);
+    const beatPhase = (t - 3.0) * TAU * 1.18;
+    const bob = -Math.sin(beatPhase + 0.35) * 10 * beatEnv;
+
+    return {
+      x: 640 + dx,
+      y: 288 + breath * 10 * hoverEnv + dip * 22 + dy + bob,
+      breath,
+      hoverEnv,
+      beatEnv,
+      beatPhase
+    };
+  }
+
+  function getCraneState(t) {
+    // Fold stages: 0 = flat iconic diamond, 1 = folded origami crane
+    const s1 = smoothstep(0.90, 1.50, t) * (1 - smoothstep(10.35, 10.95, t));
+    const s2 = smoothstep(1.50, 2.15, t) * (1 - smoothstep(9.80, 10.45, t));
+    const s3 = smoothstep(2.12, 2.88, t) * (1 - smoothstep(9.22, 9.88, t));
+
+    const f1 = t < 5.0 ? easeOutBack(invLerp(0.90, 1.50, t), 1.05) : s1;
+    const f2 = t < 5.0 ? easeOutBack(invLerp(1.50, 2.15, t), 1.15) : s2;
+    const f3 = t < 5.0 ? easeOutBack(invLerp(2.12, 2.88, t), 1.25) : s3;
+
+    const pos = getCranePosition(t);
+
+    // Scale choreography (bold square -> majestic large crane passing across the Sun!)
+    const scale = 112
+      + 12 * bell(t, 3.6, 4.35, 4.6, 5.4)
+      + 36 * bell(t, 5.5, 6.75, 7.15, 8.35)
+      - 16 * bell(t, 8.45, 9.05, 9.25, 10.1);
+
+    // Wing flapping with secondary tip flex lag
+    const rawFlap = Math.sin(pos.beatPhase) + 0.24 * Math.sin(pos.beatPhase * 2 - 0.6);
+    const lagFlap = Math.sin(pos.beatPhase - 0.66) + 0.22 * Math.sin((pos.beatPhase - 0.66) * 2 - 0.6);
+    let flap = rawFlap * 0.62 * pos.beatEnv;
+    let flapLag = lagFlap * 0.48 * pos.beatEnv;
+    const neckFlex = Math.sin(pos.beatPhase - 0.4) * 0.08 * pos.beatEnv;
+
+    const diveTuck = bell(t, 7.95, 8.48, 8.95, 9.42);
+    flap += 0.46 * diveTuck;
+    flapLag += 0.30 * diveTuck;
+
+    // Sculptural 3D orientation:
+    // CRITICAL: Flat diamond (V_FLAT in XY plane) faces camera cleanly when rotX = 0!
+    // Folded crane (neck/tail in +Z, wings in ±Y, beak in +X) displays in iconic 3/4 view at rotX ≈ -1.16!
+    const pose34 = bell(t, 0.78, 1.58, 9.85, 11.08);
+
+    // Smoothly orient crane along its actual direction of motion!
+    // 0.0..2.8: flat diamond -> folds facing left-3/4 ready to launch over Great Wave!
+    // 3.0..4.5: swoops left-down over the Great Wave (facing left, rotY ≈ π - 0.35)
+    // 4.5..5.6: banks gracefully around to face RIGHT-UP (+X, rotY ≈ -0.18) toward the Giant Sun!
+    // 5.6..7.6: HEROIC RIGHT-UPWARD SOAR across the Vermilion Eclipse Sun!
+    // 7.6..9.1: banks smoothly downward-left into the mirror water plunge!
+    // 9.1..11.1: unfolds cleanly back to front-facing diamond (rotX=0, rotY=0, rotZ=0)!
+    const turnLeftLaunch = bell(t, 1.55, 2.75, 4.15, 5.15);
+    const soarRightSun   = bell(t, 4.55, 5.65, 7.45, 8.25);
+    const plungeTurn     = bell(t, 7.75, 8.45, 9.10, 9.85);
+
+    // RotY: 0 = beak right (+X), PI = beak left (-X)
+    const rotY =
+      Math.sin(TAU * (t / LOOP_DUR)) * 0.08 * pos.hoverEnv
+      + (Math.PI - 0.32) * turnLeftLaunch
+      - 0.22 * soarRightSun
+      + (Math.PI - 0.45) * plungeTurn;
+
+    // RotX: 0 = flat diamond facing camera; -1.16 = crisp 3/4 crane profile (neck/tail up, wings spread with depth!)
+    const rotX =
+      lerp(0.06 * pos.breath * pos.hoverEnv, -1.16, pose34)
+      + 0.24 * bell(t, 3.4, 4.25, 4.55, 5.25)   // bank nicely over Great Wave
+      + 0.28 * bell(t, 5.8, 6.75, 7.25, 8.10);  // heroic 3/4 exhibition bank across Sun!
+
+    // RotZ: pitch angle matching climb/dive tangent!
+    // Note: when rotY ≈ PI (facing left), +rotZ tilts nose down; when rotY ≈ 0 (facing right), +rotZ tilts nose up!
+    const rotZ =
+      0.16 * bell(t, 3.0, 3.6, 4.0, 4.55)        // gentle skim dive over wave (facing left)
+      + 0.28 * bell(t, 4.9, 6.0, 7.1, 7.95)      // proud upward soar across Sun (facing right)
+      + 0.72 * bell(t, 7.95, 8.55, 9.02, 9.55);  // aerodynamic plunge into mirror water (facing left)
+
+    const submerge = bell(t, 8.98, 9.10, 9.15, 9.35);
+
+    return {
+      x: pos.x,
+      y: pos.y,
+      scale,
+      rotX, rotY, rotZ,
+      f1, f2, f3,
+      flap, flapLag, neckFlex, diveTuck,
+      submerge
+    };
+  }
+
+  function buildCraneVertices(st) {
+    const verts = new Array(20);
+    const { f1, f2, f3, flap, flapLag, neckFlex, diveTuck } = st;
+
+    for (let i = 0; i < 20; i++) {
+      let vx = lerp(V_FLAT[i][0], V_KITE[i][0], f1);
+      let vy = lerp(V_FLAT[i][1], V_KITE[i][1], f1);
+      let vz = lerp(V_FLAT[i][2], V_KITE[i][2], f1);
+
+      vx = lerp(vx, V_WINGS[i][0], f2);
+      vy = lerp(vy, V_WINGS[i][1], f2);
+      vz = lerp(vz, V_WINGS[i][2], f2);
+
+      vx = lerp(vx, V_CRANE[i][0], f3);
+      vy = lerp(vy, V_CRANE[i][1], f3);
+      vz = lerp(vz, V_CRANE[i][2], f3);
+
+      if (i === 0 || i === 1) vz += neckFlex * 0.36;
+      else if (i === 5) vz -= neckFlex * 0.26;
+
+      const isLeft = (i === 7 || i === 8 || i === 9);
+      const isRight = (i === 14 || i === 15 || i === 16);
+      if (isLeft || isRight) {
+        const sign = isLeft ? -1 : 1;
+        const isTip = (i === 8 || i === 15);
+        const hingeY = sign * 0.16;
+        const hingeZ = 0.14;
+        let dy = vy - hingeY;
+        let dz = vz - hingeZ;
+
+        const ang1 = sign * flap;
+        const c1 = Math.cos(ang1), s1 = Math.sin(ang1);
+        let ry = dy * c1 - dz * s1;
+        let rz = dy * s1 + dz * c1;
+
+        if (isTip) {
+          const midY = sign * 0.56;
+          const my = ry - midY;
+          const ang2 = sign * flapLag * 0.72;
+          const c2 = Math.cos(ang2), s2 = Math.sin(ang2);
+          ry = midY + my * c2 - rz * s2;
+          rz = my * s2 + rz * c2;
+          vx -= diveTuck * 0.30;
+        }
+
+        vy = hingeY + ry;
+        vz = hingeZ + rz;
+      }
+
+      verts[i] = [vx, vy, vz];
+    }
+    return verts;
+  }
+
+  function transformPoint(p, st) {
+    // Rotate local X -> Y -> Z so pitch/bank/yaw behave naturally around crane's axes!
+    let x = p[0], y = p[1], z = p[2];
+
+    // 1. Tilt paper/crane into camera view (X rotation)
+    const cx = Math.cos(st.rotX), sx = Math.sin(st.rotX);
+    let x1 = x;
+    let y1 = y * cx - z * sx;
+    let z1 = y * sx + z * cx;
+
+    // 2. Yaw heading left/right around vertical screen-up axis (Y rotation)
+    const cy = Math.cos(st.rotY), sy = Math.sin(st.rotY);
+    let x2 = x1 * cy + z1 * sy;
+    let y2 = y1;
+    let z2 = -x1 * sy + z1 * cy;
+
+    // 3. Pitch climb/dive in screen plane (Z rotation)
+    const cz = Math.cos(st.rotZ), sz = Math.sin(st.rotZ);
+    let x3 = x2 * cz - y2 * sz;
+    let y3 = x2 * sz + y2 * cz;
+    let z3 = z2;
+
+    const persp = 920 / (920 - z3 * st.scale * 0.82);
+    return {
+      x: st.x + x3 * st.scale * persp,
+      y: st.y - y3 * st.scale * persp,
+      z: z3,
+      wx: x3, wy: y3, wz: z3
+    };
+  }
+
+  // ---------- Scene Rendering Layers ----------
+
+  function drawSkyAndSun(t, pal, cam) {
+    const skyGrad = ctx.createLinearGradient(0, -40, 0, 520);
+    skyGrad.addColorStop(0, rgbStr(pal.skyTop));
+    skyGrad.addColorStop(0.56, rgbStr(pal.skyMid));
+    skyGrad.addColorStop(1, rgbStr(pal.skyBot));
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(-60, -60, W + 120, H + 120);
+
+    // Subtle eclipse starfield
+    const starVis = clamp(pal.eclipseW + pal.twilightW * 0.35, 0, 1);
+    if (starVis > 0.02) {
+      ctx.save();
+      for (const s of STARS) {
+        const tw = 0.42 + 0.58 * Math.sin(TAU * (t / LOOP_DUR) * s.freq + s.phase);
+        ctx.fillStyle = rgbStr(pal.gold, starVis * tw * 0.78);
+        ctx.beginPath();
+        ctx.arc(s.x - cam.x * 0.12, s.y - cam.y * 0.12, s.r, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Hero Sun / Eclipse Disc
+    const sunRise = bell(t, 2.5, 6.2, 7.8, 11.2);
+    const sunX = 640 - cam.x * 0.18;
+    const sunY = lerp(496, 290, sunRise) - cam.y * 0.18;
+    const sunR = lerp(88, 208, sunRise);
+
+    // Radiant atmospheric sun halo
+    const halo = ctx.createRadialGradient(sunX, sunY, sunR * 0.62, sunX, sunY, sunR * 2.4);
+    halo.addColorStop(0, rgbStr(pal.sunCore, lerp(0.24, 0.42, pal.eclipseW)));
+    halo.addColorStop(0.45, rgbStr(pal.sun, lerp(0.08, 0.16, pal.eclipseW)));
+    halo.addColorStop(1, rgbStr(pal.sun, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR * 2.4, 0, TAU);
+    ctx.fill();
+
+    // Concentric Kinetic Astrolabe Rings
+    ctx.save();
+    ctx.translate(sunX, sunY);
+    const ringAlpha = lerp(0.20, 0.80, Math.max(pal.eclipseW, sunRise * 0.48));
+    const ringCol = (pal.eclipseW + pal.twilightW * 0.5) > 0.28 ? pal.gold : pal.ink;
+
+    // Outer calibrated ring (90 deg rotation across 12s; 16 ticks = exact symmetry!)
+    ctx.save();
+    ctx.rotate(TAU * (t / LOOP_DUR) * 0.25);
+    ctx.strokeStyle = rgbStr(ringCol, ringAlpha * 0.42);
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(0, 0, sunR + 36, 0, TAU);
+    ctx.stroke();
+
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * TAU;
+      const major = i % 4 === 0;
+      const r0 = sunR + (major ? 24 : 31);
+      const r1 = sunR + (major ? 48 : 41);
+      ctx.strokeStyle = rgbStr(ringCol, ringAlpha * (major ? 0.82 : 0.36));
+      ctx.lineWidth = major ? 1.5 : 0.9;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Counter-rotating dashed orbital ring + 4 golden beads (180 deg rotation; 90 deg symmetry!)
+    ctx.save();
+    ctx.rotate(-TAU * (t / LOOP_DUR) * 0.5);
+    ctx.strokeStyle = rgbStr(ringCol, ringAlpha * 0.30);
+    ctx.lineWidth = 0.95;
+    ctx.setLineDash([5, 9]);
+    ctx.beginPath();
+    ctx.arc(0, 0, sunR + 68, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * TAU;
+      ctx.fillStyle = rgbStr(pal.gold, ringAlpha * 0.92);
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * (sunR + 68), Math.sin(a) * (sunR + 68), 3.2, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Subtle risograph print-offset gold crescent edge
+    ctx.fillStyle = rgbStr(pal.gold, 0.26 * pal.eclipseW);
+    ctx.beginPath();
+    ctx.arc(4, -3, sunR + 2.5, 0, TAU);
+    ctx.fill();
+
+    // Main Vermilion Sun Disc
+    const sunGrad = ctx.createRadialGradient(-sunR * 0.18, -sunR * 0.22, sunR * 0.08, 0, 0, sunR);
+    sunGrad.addColorStop(0, rgbStr(pal.sunCore));
+    sunGrad.addColorStop(0.76, rgbStr(pal.sun));
+    sunGrad.addColorStop(1, rgbStr(lerpRGB(pal.sun, [146, 24, 20], 0.38)));
+    ctx.fillStyle = sunGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, sunR, 0, TAU);
+    ctx.fill();
+
+    // Delicate inner gold ring during Eclipse climax
+    if (pal.eclipseW > 0.04) {
+      ctx.strokeStyle = rgbStr(pal.gold, pal.eclipseW * 0.56);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, sunR - 12, 0, TAU);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return { sunX, sunY, sunR };
+  }
+
+  function drawClouds(t, pal, cam, layerIdx) {
+    const u = t / LOOP_DUR;
+    ctx.save();
+    for (const cl of CLOUDS) {
+      if (cl.layer !== layerIdx) continue;
+      const span = W + 380;
+      const rawX = (cl.x0 - cl.speed * span * u) % span;
+      const x = ((rawX + span) % span) - 190 - cam.x * (layerIdx === 0 ? 0.24 : 0.42);
+      const y = cl.y - cam.y * (layerIdx === 0 ? 0.22 : 0.38);
+
+      // Fade dark clouds gently if near center of blazing Eclipse Sun so hero composition stays pristine
+      const distSun = Math.hypot(x - 640, y - 290);
+      const sunClear = 1 - pal.eclipseW * (1 - smoothstep(140, 310, distSun)) * 0.72;
+      const alpha = (layerIdx === 0 ? lerp(0.76, 0.44, pal.eclipseW) : lerp(0.88, 0.56, pal.eclipseW)) * sunClear;
+      if (alpha < 0.02) continue;
+
+      drawStylizedCloud(x, y, cl.w, cl.h, cl.lobes, pal.cloud, pal.cloudRim, alpha);
+    }
+    ctx.restore();
+  }
+
+  function drawStylizedCloud(x, y, w, h, lobes, fillCol, rimCol, alpha) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.52, h * 0.5);
+    ctx.lineTo(w * 0.52, h * 0.5);
+    ctx.quadraticCurveTo(w * 0.60, h * 0.5, w * 0.58, h * 0.22);
+    ctx.quadraticCurveTo(w * 0.55, 0, w * 0.40, 0);
+
+    const step = (w * 0.80) / lobes;
+    for (let i = 0; i < lobes; i++) {
+      const rx = w * 0.40 - i * step;
+      const lx = rx - step;
+      const midX = (rx + lx) * 0.5;
+      const peakH = h * (i === Math.floor(lobes / 2) ? 1.05 : 0.72);
+      ctx.quadraticCurveTo(midX, -peakH, lx, 0);
+    }
+
+    ctx.quadraticCurveTo(-w * 0.55, 0, -w * 0.58, h * 0.25);
+    ctx.quadraticCurveTo(-w * 0.60, h * 0.5, -w * 0.52, h * 0.5);
+    ctx.closePath();
+
+    ctx.fillStyle = rgbStr(fillCol, alpha);
+    ctx.fill();
+
+    ctx.strokeStyle = rgbStr(rimCol, alpha * 0.68);
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.64, h * 0.5);
+    ctx.lineTo(w * 0.64, h * 0.5);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawMountains(pal, cam) {
+    const ox = -cam.x * 0.26;
+    const oy = -cam.y * 0.20;
+    ctx.save();
+    ctx.fillStyle = rgbStr(pal.mtnFar, lerp(0.56, 0.78, pal.eclipseW));
+    ctx.beginPath();
+    ctx.moveTo(-140, 530);
+    ctx.lineTo(140 + ox, 444 + oy);
+    ctx.quadraticCurveTo(280 + ox, 408 + oy, 385 + ox, 450 + oy);
+    ctx.quadraticCurveTo(530 + ox, 438 + oy, 680 + ox, 454 + oy);
+    ctx.quadraticCurveTo(860 + ox, 396 + oy, 982 + ox, 342 + oy);
+    ctx.lineTo(1010 + ox, 342 + oy);
+    ctx.quadraticCurveTo(1122 + ox, 400 + oy, 1400 + ox, 466 + oy);
+    ctx.lineTo(1440, 530);
+    ctx.closePath();
+    ctx.fill();
+
+    // Fuji snow-cap
+    ctx.fillStyle = rgbStr(pal.foam, lerp(0.62, 0.32, pal.eclipseW));
+    ctx.beginPath();
+    ctx.moveTo(982 + ox, 342 + oy);
+    ctx.lineTo(1010 + ox, 342 + oy);
+    ctx.lineTo(1044 + ox, 368 + oy);
+    ctx.lineTo(1016 + ox, 360 + oy);
+    ctx.lineTo(996 + ox, 372 + oy);
+    ctx.lineTo(976 + ox, 361 + oy);
+    ctx.lineTo(946 + ox, 370 + oy);
+    ctx.closePath();
+    ctx.fill();
+
+    // Near low headland
+    ctx.fillStyle = rgbStr(pal.mtnNear, lerp(0.64, 0.84, pal.eclipseW));
+    ctx.beginPath();
+    ctx.moveTo(-140, 535);
+    ctx.quadraticCurveTo(120 + ox * 1.2, 464 + oy, 360 + ox * 1.2, 488 + oy);
+    ctx.quadraticCurveTo(640 + ox * 1.2, 474 + oy, 910 + ox * 1.2, 492 + oy);
+    ctx.quadraticCurveTo(1160 + ox * 1.2, 464 + oy, 1440, 492 + oy);
+    ctx.lineTo(1440, 535);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSeaPlane(t, pal, cam, sunInfo, craneSt) {
+    const u = t / LOOP_DUR;
+    const baseHorizon = 486 - cam.y * 0.34;
+
+    const seaBg = ctx.createLinearGradient(0, baseHorizon, 0, H + 40);
+    seaBg.addColorStop(0, rgbStr(pal.sea0));
+    seaBg.addColorStop(0.45, rgbStr(pal.sea1));
+    seaBg.addColorStop(1, rgbStr(pal.sea3));
+    ctx.fillStyle = seaBg;
+    ctx.fillRect(-60, baseHorizon, W + 120, H - baseHorizon + 60);
+
+    // Shimmering sun reflection bars on water
+    ctx.save();
+    const glitCol = (pal.eclipseW + pal.twilightW * 0.5) > 0.25 ? pal.sunCore : pal.gold;
+    for (let i = 0; i < 16; i++) {
+      const f = i / 15;
+      const y = baseHorizon + 10 + f * 175;
+      const wobble = Math.sin(TAU * u * 3 + i * 1.15) * (14 + f * 24);
+      const halfW = (56 - f * 30) * (0.72 + 0.28 * Math.cos(TAU * u * 2 + i * 0.9));
+      const a = (1 - f * 0.72) * lerp(0.30, 0.58, pal.eclipseW);
+      ctx.fillStyle = rgbStr(glitCol, a);
+      ctx.beginPath();
+      ctx.roundRect(sunInfo.sunX + wobble - halfW, y, halfW * 2, 2.2 + f * 2.2, 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Shimmering vermilion reflection of the floating origami square / rising crane
+    const refEnv = Math.max(1 - smoothstep(2.9, 3.6, t), smoothstep(8.7, 9.4, t));
+    if (refEnv > 0.01) {
+      ctx.save();
+      const refX = craneSt.x;
+      const refY = baseHorizon + 30 + (baseHorizon - craneSt.y) * 0.18;
+      const slices = 10;
+      for (let i = 0; i < slices; i++) {
+        const sf = i / (slices - 1);
+        const sy = refY + sf * 58;
+        const sw = (58 * Math.sin(sf * Math.PI) + 12) * lerp(1.0, 0.72, craneSt.f2);
+        const dx = Math.sin(TAU * u * 4 + i * 0.9) * (6 + sf * 10);
+        ctx.fillStyle = rgbStr([224, 70, 50], refEnv * (1 - sf * 0.65) * 0.26);
+        ctx.beginPath();
+        ctx.roundRect(refX + dx - sw * 0.5, sy, sw, 3.2, 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawWaveBand(baseHorizon + 30, 12, 3, 2, u, pal.sea1, pal.foam, 0.22, -cam.x * 0.45);
+    drawWaveBand(baseHorizon + 76, 17, 2.5, 3, u, pal.sea2, pal.foam, 0.28, -cam.x * 0.65);
+
+    // Perspective Lotus Ripples (Takeoff at t=3.0 & Plunge at t=9.05)
+    drawWaterRipples(t, 3.00, 640, baseHorizon + 42, pal.gold, 0.68, 1.0);
+    drawWaterRipples(t, 9.04, 640, baseHorizon + 48, pal.gold, 1.08, 1.38);
+    drawPlungeDroplets(t, 9.04, 640, baseHorizon + 44, pal);
+  }
+
+  function drawWaveBand(baseY, amp, freqCycles, timeCycles, u, fillCol, rimCol, rimAlpha, ox) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(-80, H + 60);
+    const phase = TAU * timeCycles * u;
+    const step = 18;
+    for (let x = -80; x <= W + 80; x += step) {
+      const nx = (x - ox) / W;
+      const s1 = Math.sin(nx * TAU * freqCycles - phase);
+      const s2 = Math.sin(nx * TAU * freqCycles * 2 - phase * 2 + 0.6) * 0.26;
+      const y = baseY - (s1 + s2) * amp;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W + 80, H + 60);
+    ctx.closePath();
+    ctx.fillStyle = rgbStr(fillCol);
+    ctx.fill();
+
+    ctx.strokeStyle = rgbStr(rimCol, rimAlpha);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let x = -80; x <= W + 80; x += step) {
+      const nx = (x - ox) / W;
+      const s1 = Math.sin(nx * TAU * freqCycles - phase);
+      const s2 = Math.sin(nx * TAU * freqCycles * 2 - phase * 2 + 0.6) * 0.26;
+      const y = baseY - (s1 + s2) * amp;
+      if (x === -80) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawWaterRipples(t, t0, cx, cy, col, intensity, scaleMul) {
+    const dt = t - t0;
+    if (dt < 0 || dt > 2.2) return;
+
+    ctx.save();
+    for (let i = 0; i < 5; i++) {
+      const d = dt - i * 0.14;
+      if (d <= 0 || d >= 1.55) continue;
+      const p = d / 1.55;
+      const ease = 1 - Math.pow(1 - p, 2.6);
+      const rx = (28 + ease * 265) * scaleMul;
+      const ry = rx * 0.16;
+      const alpha = (1 - p) * (1 - p) * intensity * (i === 0 ? 0.94 : 0.60);
+
+      ctx.strokeStyle = rgbStr(col, alpha);
+      ctx.lineWidth = lerp(2.7, 0.7, p);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPlungeDroplets(t, t0, cx, cy, pal) {
+    const dt = t - t0;
+    if (dt < 0 || dt > 1.35) return;
+    ctx.save();
+    for (const d of PLUNGE_DROPS) {
+      const age = dt - d.delay;
+      if (age <= 0 || age >= d.life) continue;
+      const p = age / d.life;
+      const x = cx + d.vx * age;
+      const y = cy + d.vy * age + 295 * age * age;
+      const alpha = Math.sin(p * Math.PI) * 0.94;
+      const r = d.r * (1 - p * 0.45);
+      ctx.fillStyle = rgbStr(d.gold ? pal.gold : pal.foam, alpha);
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Set-Piece: Stylized Great Wave (Surges beneath Crane at t ~ 4.2s) ----------
+  function drawGreatWave(t, pal, cam) {
+    const waveEnv = bell(t, 2.75, 4.10, 4.55, 6.15);
+    if (waveEnv <= 0.002) return;
+
+    const surge = easeOutCubic(invLerp(2.75, 4.30, t));
+    const subside = easeInCubic(invLerp(4.45, 6.15, t));
+    const lift = surge * (1 - subside * 0.94);
+
+    ctx.save();
+    const ox = -cam.x * 0.85 + lerp(-100, 74, invLerp(2.75, 6.15, t));
+    const oy = lerp(225, 8, lift) - cam.y * 0.55;
+    ctx.translate(ox, oy);
+
+    // Sculpted Hokusai-inspired arch wave body
+    ctx.beginPath();
+    ctx.moveTo(-110, 760);
+    ctx.lineTo(-110, 540);
+    ctx.bezierCurveTo(45, 495, 162, 385, 290, 362);
+    ctx.bezierCurveTo(372, 346, 438, 368, 462, 412);
+    ctx.bezierCurveTo(432, 396, 394, 404, 372, 436);
+    ctx.bezierCurveTo(342, 482, 408, 548, 578, 588);
+    ctx.quadraticCurveTo(698, 614, 800, 646);
+    ctx.lineTo(800, 760);
+    ctx.closePath();
+
+    const wGrad = ctx.createLinearGradient(110, 355, 360, 665);
+    wGrad.addColorStop(0, rgbStr(lerpRGB(pal.sea0, [74, 138, 148], 0.38)));
+    wGrad.addColorStop(0.42, rgbStr(pal.sea1));
+    wGrad.addColorStop(1, rgbStr(pal.sea3));
+    ctx.fillStyle = wGrad;
+    ctx.fill();
+
+    // Ukiyo-e inner sweep contour lines
+    ctx.strokeStyle = rgbStr(pal.foam, 0.25 * waveEnv);
+    ctx.lineWidth = 1.9;
+    for (let k = 0; k < 4; k++) {
+      const s = k * 24;
+      ctx.beginPath();
+      ctx.moveTo(35 + s * 0.7, 620 + s * 0.3);
+      ctx.bezierCurveTo(150 + s * 0.6, 512 + s * 0.3, 242 + s * 0.5, 412 + s * 0.4, 362 + s * 0.25, 392 + s * 0.55);
+      ctx.stroke();
+    }
+
+    // Calligraphic cream foam crest
+    ctx.fillStyle = rgbStr(pal.foam, 0.95 * waveEnv);
+    ctx.beginPath();
+    ctx.moveTo(278, 364);
+    ctx.bezierCurveTo(342, 344, 422, 354, 466, 408);
+    ctx.bezierCurveTo(472, 416, 454, 422, 444, 412);
+    ctx.bezierCurveTo(424, 390, 388, 388, 368, 404);
+    ctx.bezierCurveTo(360, 410, 353, 401, 358, 392);
+    ctx.bezierCurveTo(369, 375, 326, 371, 278, 364);
+    ctx.closePath();
+    ctx.fill();
+
+    // Delicate tapered woodblock foam fingers & spray beads
+    const claws = [
+      [448, 382, 480, 372, 496, 386, 476, 384],
+      [426, 366, 462, 350, 480, 362, 458, 362],
+      [390, 358, 424, 338, 442, 348, 420, 350],
+      [458, 401, 486, 402, 496, 416, 476, 410]
+    ];
+    for (const [x0, y0, cx1, cy1, x2, y2, cx2, cy2] of claws) {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(cx1, cy1, x2, y2);
+      ctx.quadraticCurveTo(cx2, cy2, x0 - 5, y0 + 7);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wingtip skim spray droplets bursting off the crest!
+    const dtSpray = t - 3.92;
+    if (dtSpray > 0 && dtSpray < 1.7) {
+      for (const sp of WAVE_SPRAYS) {
+        const age = dtSpray - sp.delay;
+        if (age <= 0 || age >= sp.life) continue;
+        const p = age / sp.life;
+        const sx = 452 + sp.vx * age;
+        const sy = 382 + sp.vy * age + 240 * age * age;
+        const sa = Math.sin(p * Math.PI) * 0.92;
+        ctx.fillStyle = rgbStr(sp.gold ? pal.gold : pal.foam, sa);
+        ctx.beginPath();
+        ctx.arc(sx, sy, sp.r * (1 - p * 0.42), 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawForegroundSea(t, pal, cam) {
+    const u = t / LOOP_DUR;
+    const baseHorizon = 486 - cam.y * 0.34;
+    drawWaveBand(baseHorizon + 132, 16, 2, 2, u + 0.12, pal.sea3, pal.foam, 0.18, -cam.x * 0.92);
+    drawWaveBand(baseHorizon + 188, 12, 2, 1, u + 0.37, lerpRGB(pal.sea3, [6, 12, 22], 0.45), pal.gold, 0.16 * pal.eclipseW + 0.08, -cam.x * 1.15);
+  }
+
+  // ---------- Silky Smooth Calligraphic Flight Ribbons (54 Samples, Midpoint Quadratic Curves) ----------
+  function drawFlightRibbons(t, pal) {
+    const ribbonEnv = bell(t, 3.02, 3.42, 8.75, 9.32);
+    if (ribbonEnv <= 0.005) return;
+
+    const samples = 54;
+    const trailDur = 1.18;
+    const ribbonA = [];
+    const ribbonB = [];
+
+    for (let i = 0; i < samples; i++) {
+      const f = i / (samples - 1);
+      const ts = t - f * trailDur;
+      if (ts < 2.95) break;
+      const st = getCraneState(ts);
+      const verts = buildCraneVertices(st);
+      // Sample mid-wing and proud tail tip for sweeping dual calligraphic trails
+      const pL = transformPoint(verts[7], st);
+      const pT = transformPoint(verts[5], st);
+      ribbonA.push({ x: pL.x, y: pL.y, f });
+      ribbonB.push({ x: pT.x, y: pT.y, f });
+    }
+
+    drawSmoothRibbon(ribbonA, pal.gold, 5.6, 0.88 * ribbonEnv);
+    drawSmoothRibbon(ribbonB, (pal.eclipseW + pal.twilightW * 0.5) > 0.25 ? pal.foam : [224, 68, 46], 4.4, 0.74 * ribbonEnv);
+  }
+
+  function drawSmoothRibbon(pts, col, maxW, alpha) {
+    if (pts.length < 4) return;
+    const left = [];
+    const right = [];
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const pPrev = pts[Math.max(0, i - 1)];
+      const pNext = pts[Math.min(n - 1, i + 1)];
+      let tx = pNext.x - pPrev.x;
+      let ty = pNext.y - pPrev.y;
+      const len = Math.hypot(tx, ty) || 1;
+      // Normal perpendicular to ribbon tangent
+      const nx = -ty / len;
+      const ny = tx / len;
+      const f = pts[i].f;
+      // Calligraphic brush taper: slender entry, graceful belly, razor-sharp tail
+      const halfW = maxW * 0.52 * Math.sin(Math.pow(1 - f, 0.78) * Math.PI * 0.96) * (1 - f * 0.35);
+      left.push([pts[i].x + nx * halfW, pts[i].y + ny * halfW]);
+      right.push([pts[i].x - nx * halfW, pts[i].y - ny * halfW]);
+    }
+
+    const head = pts[0];
+    const tail = pts[n - 1];
+    const grad = ctx.createLinearGradient(head.x, head.y, tail.x, tail.y);
+    grad.addColorStop(0, rgbStr(col, alpha * 0.85));
+    grad.addColorStop(0.35, rgbStr(col, alpha * 0.65));
+    grad.addColorStop(1, rgbStr(col, 0));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(left[0][0], left[0][1]);
+    for (let i = 1; i < n; i++) ctx.lineTo(left[i][0], left[i][1]);
+    for (let i = n - 1; i >= 0; i--) ctx.lineTo(right[i][0], right[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------- Crisp Geometric Accent Rings on Key Beats ----------
+  function drawBeatBursts(t, pal, craneSt) {
+    const bursts = [
+      { t0: 1.48, dur: 0.56, rMax: 132, x: 640, y: 288, col: pal.gold, w: 1.5 },
+      { t0: 2.12, dur: 0.66, rMax: 170, x: 640, y: 288, col: [222, 68, 48], w: 1.7 },
+      { t0: 3.00, dur: 0.84, rMax: 235, x: 640, y: 306, col: pal.gold, w: 2.1 }
+    ];
+    ctx.save();
+    for (const b of bursts) {
+      const dt = t - b.t0;
+      if (dt <= 0 || dt >= b.dur) continue;
+      const p = dt / b.dur;
+      const ease = easeOutCubic(p);
+      const r = 18 + ease * b.rMax;
+      const a = (1 - p) * (1 - p) * 0.72;
+      ctx.strokeStyle = rgbStr(b.col, a);
+      ctx.lineWidth = b.w * (1 - p * 0.6);
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, r, 0, TAU);
+      ctx.stroke();
+    }
+
+    // Poised compass aura around flat origami diamond at t ~ 0 & t ~ 12
+    const calmEnv = 1 - bell(t, 0.85, 1.75, 10.25, 11.40);
+    if (calmEnv > 0.01) {
+      const pulse = 1 + 0.032 * Math.sin(TAU * (t / LOOP_DUR) * 2);
+      ctx.strokeStyle = rgbStr(pal.gold, 0.42 * calmEnv);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(craneSt.x, craneSt.y, 146 * pulse, 0, TAU);
+      ctx.stroke();
+
+      // Subtle rotated geometric square echo
+      ctx.save();
+      ctx.translate(craneSt.x, craneSt.y);
+      ctx.rotate(Math.PI / 4 + Math.sin(TAU * (t / LOOP_DUR)) * 0.04);
+      ctx.strokeStyle = rgbStr(pal.ink, 0.14 * calmEnv);
+      ctx.lineWidth = 1.0;
+      const s = 188 * pulse;
+      ctx.strokeRect(-s * 0.5, -s * 0.5, s, s);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Render 3D Faceted Origami Crane ----------
+  function drawOrigamiCrane(t, st, pal) {
+    if (st.submerge > 0.98) return;
+
+    const verts = buildCraneVertices(st);
+    const proj = verts.map(v => transformPoint(v, st));
+
+    // Directional studio sunlight vector for strong sculptural facet definition
+    const lx = lerp(-0.52, -0.34, pal.eclipseW);
+    const ly = lerp(0.68, 0.72, pal.eclipseW);
+    const lz = lerp(0.51, 0.60, pal.eclipseW);
+    const lLen = Math.hypot(lx, ly, lz);
+    const L = [lx / lLen, ly / lLen, lz / lLen];
+
+    const faces = [];
+    for (let i = 0; i < TRIS.length; i++) {
+      const [a, b, c, reg, side] = TRIS[i];
+      const pa = proj[a], pb = proj[b], pc = proj[c];
+
+      const ux = pb.wx - pa.wx, uy = pb.wy - pa.wy, uz = pb.wz - pa.wz;
+      const vx = pc.wx - pa.wx, vy = pc.wy - pa.wy, vz = pc.wz - pa.wz;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen; ny /= nLen; nz /= nLen;
+
+      const cross2d = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+      const isFront = cross2d < 0;
+      if (!isFront) { nx = -nx; ny = -ny; nz = -nz; }
+
+      const avgZ = (pa.z + pb.z + pc.z) / 3;
+      const ndotl = clamp(nx * L[0] + ny * L[1] + nz * L[2], -1, 1);
+
+      faces.push({ pa, pb, pc, avgZ, isFront, ndotl, reg, side });
+    }
+
+    faces.sort((f1, f2) => f1.avgZ - f2.avgZ);
+
+    ctx.save();
+    if (st.submerge > 0.01) {
+      ctx.globalAlpha = 1 - st.submerge;
+    }
+
+    // Specular diagonal crease sweep across flat diamond (t = 0.45..1.18)
+    const sheenT = invLerp(0.45, 1.18, t);
+    const sheenActive = sheenT > 0 && sheenT < 1;
+
+    // Early luminous shift as crane approaches the Vermilion Sun (t = 4.9 -> 9.6)
+    // In Dawn/Golden Tide, BOTH outer sides of the folded crane stay rich vermilion-and-cinnabar
+    // (with warm cream washi peeking along folded creases) so it pops boldly against the pale sky & Great Wave;
+    // In Twilight/Eclipse, it glows luminous warm ivory-gold against the blazing Vermilion Sun!
+    const ivoryShift = bell(t, 4.95, 5.75, 8.35, 9.45);
+
+    const frontLit  = lerpRGB([248, 112, 78], [255, 250, 236], ivoryShift);
+    const frontBase = lerpRGB([220, 58, 38],  [246, 228, 198], ivoryShift);
+    const frontShd  = lerpRGB([136, 26, 22],  [184, 114, 72],  ivoryShift);
+
+    const backLit   = lerpRGB([244, 128, 94], [255, 238, 184], ivoryShift);
+    const backBase  = lerpRGB([206, 62, 44],  [234, 186, 102], ivoryShift);
+    const backShd   = lerpRGB([126, 28, 26],  [158, 86, 48],   ivoryShift);
+
+    const isFlat = st.f1 < 0.04;
+
+    for (const f of faces) {
+      // Slightly broader contrast curve so origami fold planes look crisply chiseled
+      const lit = clamp(f.ndotl * 0.62 + 0.42, 0, 1);
+      let col;
+      if (f.isFront) {
+        col = lit > 0.5
+          ? lerpRGB(frontBase, frontLit, (lit - 0.5) * 2)
+          : lerpRGB(frontShd, frontBase, lit * 2);
+      } else {
+        col = lit > 0.5
+          ? lerpRGB(backBase, backLit, (lit - 0.5) * 2)
+          : lerpRGB(backShd, backBase, lit * 2);
+      }
+
+      // Subtle facet-tone distinction between left/right wing halves for sculpted readability
+      if (f.reg === 2 && !isFlat) {
+        col = lerpRGB(col, [255, 248, 234], f.side > 0 ? 0.10 : 0.03);
+      } else if (f.reg === 0 && !isFlat) {
+        col = lerpRGB(col, [120, 32, 24], 0.06);
+      }
+
+      // Specular highlight band right before first fold
+      if (sheenActive) {
+        const cx = (f.pa.x + f.pb.x + f.pc.x) / 3;
+        const cy = (f.pa.y + f.pb.y + f.pc.y) / 3;
+        const diag = ((cx - st.x) + (cy - st.y)) / 210;
+        const band = Math.exp(-Math.pow((diag - lerp(-1.25, 1.25, sheenT)) * 4.5, 2));
+        col = lerpRGB(col, [255, 244, 220], band * 0.48);
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(f.pa.x, f.pa.y);
+      ctx.lineTo(f.pb.x, f.pb.y);
+      ctx.lineTo(f.pc.x, f.pc.y);
+      ctx.closePath();
+
+      ctx.fillStyle = rgbStr(col);
+      ctx.fill();
+
+      // Anti-gap stroke; ultra-delicate debossed fold creases on flat diamond, crisp shadows when folded
+      const creaseCol = isFlat
+        ? lerpRGB(col, [255, 236, 212], 0.12)
+        : lerpRGB(col, [52, 22, 18], f.isFront ? 0.28 : 0.22);
+      ctx.strokeStyle = rgbStr(creaseCol, isFlat ? 0.55 : 0.88);
+      ctx.lineWidth = isFlat ? 0.65 : 0.9;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
+    // Crisp outer perimeter gold-hairline on the flat diamond (poised museum-object finish)
+    if (st.f1 < 0.12) {
+      const flatAlpha = 1 - st.f1 / 0.12;
+      ctx.strokeStyle = rgbStr([255, 242, 216], 0.52 * flatAlpha);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(proj[0].x, proj[0].y);
+      ctx.lineTo(proj[8].x, proj[8].y);
+      ctx.lineTo(proj[5].x, proj[5].y);
+      ctx.lineTo(proj[15].x, proj[15].y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // ---------- Ambient Floating Gold-Leaf Dust Motes (100% Periodic) ----------
+  function drawMotes(t, pal, cam) {
+    const u = t / LOOP_DUR;
+    ctx.save();
+    for (const m of MOTES) {
+      const rawX = (m.x0 - m.driftCycles * W * u) % W;
+      const x = ((rawX + W) % W) + Math.sin(TAU * u + m.phase) * m.ampX - cam.x * 0.5;
+      const y = m.y0 + Math.cos(TAU * u * 2 + m.phase) * m.ampY - cam.y * 0.4;
+      const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(TAU * u * m.twinkleFreq + m.phase));
+      const col = m.gold ? pal.gold : pal.foam;
+      const a = tw * lerp(0.45, 0.88, pal.eclipseW);
+      ctx.fillStyle = rgbStr(col, a);
+      ctx.beginPath();
+      ctx.arc(x, y, m.r, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------- Fine-Art Printmaker Frame, Hanko Seal & Paper Texture ----------
+  function drawPrintOverlay(t, pal) {
+    if (!paperPattern) {
+      paperPattern = ctx.createPattern(paperTile, 'repeat');
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.fillStyle = paperPattern;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+
+    const vig = ctx.createRadialGradient(W * 0.5, H * 0.48, W * 0.34, W * 0.5, H * 0.5, W * 0.72);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, pal.eclipseW > 0.35 ? 'rgba(4,8,16,0.34)' : 'rgba(28,18,12,0.12)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
+
+    const m = 22;
+    const frameCol = (pal.eclipseW + pal.twilightW * 0.5) > 0.28 ? pal.gold : pal.ink;
+    ctx.save();
+    ctx.strokeStyle = rgbStr(frameCol, lerp(0.18, 0.28, pal.eclipseW));
+    ctx.lineWidth = 1;
+    ctx.strokeRect(m + 0.5, m + 0.5, W - m * 2 - 1, H - m * 2 - 1);
+
+    const tick = 10;
+    ctx.strokeStyle = rgbStr(frameCol, lerp(0.42, 0.58, pal.eclipseW));
+    ctx.lineWidth = 1.4;
+    const corners = [
+      [m, m, 1, 1],
+      [W - m, m, -1, 1],
+      [m, H - m, 1, -1],
+      [W - m, H - m, -1, -1]
+    ];
+    for (const [cx, cy, dx, dy] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + dy * tick);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx + dx * tick, cy);
+      ctx.stroke();
+    }
+
+    // Minimal geometric vermilion Hanko seal (bottom-right)
+    const sx = W - m - 36;
+    const sy = H - m - 36;
+    const s = 22;
+    ctx.fillStyle = rgbStr([214, 58, 40], 0.90);
+    ctx.beginPath();
+    ctx.roundRect(sx, sy, s, s, 3);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(248, 239, 224, 0.94)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sx + s * 0.5, sy + 4.5);
+    ctx.lineTo(sx + s - 4.5, sy + s * 0.48);
+    ctx.lineTo(sx + s * 0.5, sy + s * 0.72);
+    ctx.lineTo(sx + 4.5, sy + s * 0.48);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(sx + 4.5, sy + s - 4.5);
+    ctx.quadraticCurveTo(sx + s * 0.5, sy + s - 8.5, sx + s - 4.5, sy + s - 4.5);
+    ctx.stroke();
+
+    // Kinetic 12-second phase dial (top-right)
+    const dialX = W - m - 25;
+    const dialY = m + 25;
+    const dialR = 8.5;
+    ctx.strokeStyle = rgbStr(frameCol, 0.24);
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(dialX, dialY, dialR, 0, TAU);
+    ctx.stroke();
+
+    const ang = -Math.PI / 2 + TAU * (t / LOOP_DUR);
+    ctx.fillStyle = rgbStr(pal.gold, 0.90);
+    ctx.beginPath();
+    ctx.arc(dialX + Math.cos(ang) * dialR, dialY + Math.sin(ang) * dialR, 2.2, 0, TAU);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // ---------- Master Frame Render ----------
+  function renderFrame(rawSeconds) {
+    const t = ((rawSeconds % LOOP_DUR) + LOOP_DUR) % LOOP_DUR;
+    const pal = getPalette(t);
+    const cam = getCamera(t);
+    const craneSt = getCraneState(t);
+
+    ctx.save();
+    if (Math.abs(cam.zoom - 1) > 0.0001) {
+      ctx.translate(W * 0.5, H * 0.5);
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-W * 0.5, -H * 0.5);
+    }
+
+    const sunInfo = drawSkyAndSun(t, pal, cam);
+    drawClouds(t, pal, cam, 0);
+    drawMountains(pal, cam);
+    drawClouds(t, pal, cam, 1);
+    drawSeaPlane(t, pal, cam, sunInfo, craneSt);
+    drawBeatBursts(t, pal, craneSt);
+    drawFlightRibbons(t, pal);
+    drawOrigamiCrane(t, craneSt, pal);
+    drawGreatWave(t, pal, cam);
+    drawForegroundSea(t, pal, cam);
+    drawMotes(t, pal, cam);
+
+    ctx.restore();
+
+    drawPrintOverlay(t, pal);
+  }
+
+  // ---------- Resize & DPR Management ----------
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const pw = Math.max(1, Math.round(rect.width * dpr));
+    const ph = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    ctx.setTransform(pw / W, 0, 0, ph / H, 0, 0);
+  }
+
+  window.addEventListener('resize', () => {
+    resize();
+    if (lockedTime !== null) renderFrame(lockedTime);
+  });
+
+  // ---------- Auto-Start Loop & Deterministic Seek Hook ----------
+  const params = new URLSearchParams(window.location.search);
+  const tParam = params.get('t');
+  let lockedTime = tParam !== null && !Number.isNaN(parseFloat(tParam)) ? parseFloat(tParam) : null;
+
+  let startTime = null;
+  let pausedAt = 0;
+  let rafId = null;
+
+  function tick(now) {
+    if (lockedTime !== null) return;
+    if (startTime === null) startTime = now - pausedAt * 1000;
+    const elapsed = (now - startTime) / 1000;
+    pausedAt = elapsed % LOOP_DUR;
+    renderFrame(elapsed);
+    rafId = requestAnimationFrame(tick);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (lockedTime !== null) return;
+    if (document.hidden) {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      startTime = null;
+    } else if (rafId === null) {
+      rafId = requestAnimationFrame(tick);
+    }
+  });
+
+  window.__renderAt = (seconds) => {
+    lockedTime = seconds;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    resize();
+    renderFrame(seconds);
+  };
+
+  resize();
+  if (lockedTime !== null) {
+    renderFrame(lockedTime);
+  } else {
+    renderFrame(0);
+    rafId = requestAnimationFrame(tick);
+  }
+})();
+</script>
+</body>
+</html>
